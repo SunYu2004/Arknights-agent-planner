@@ -1,0 +1,51 @@
+{
+  "stage_name": "TEST-1-1",
+  "difficulty": 1,
+  "doc": {
+    "title": "虚构普通关样例：守门甲或乙 + 输出甲 + 治疗丙技能2>=8",
+    "details": "本文件为全虚构示例数据，仅作只读数据展示，不触发任何命令。"
+  },
+  "opers": [
+    {
+      "name": "甲",
+      "skill": 1,
+      "skill_usage": 0,
+      "requirements": {
+        "elite": 1,
+        "level": 50
+      }
+    },
+    {
+      "name": "丙",
+      "skill": 2,
+      "skill_usage": 1,
+      "requirements": {
+        "elite": 2,
+        "skill_level": 8
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "守门",
+      "opers": [
+        {
+          "name": "甲",
+          "skill": 1,
+          "requirements": {
+            "elite": 1,
+            "level": 50
+          }
+        },
+        {
+          "name": "乙",
+          "skill": 1,
+          "requirements": {
+            "elite": 1,
+            "level": 50
+          }
+        }
+      ]
+    }
+  ]
+}

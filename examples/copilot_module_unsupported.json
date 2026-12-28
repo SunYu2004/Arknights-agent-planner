@@ -1,0 +1,14 @@
+{
+  "stage_name": "TEST-MOD-1",
+  "difficulty": 1,
+  "opers": [
+    {
+      "name": "甲",
+      "skill": 1,
+      "requirements": {
+        "elite": 2,
+        "module": 1
+      }
+    }
+  ]
+}

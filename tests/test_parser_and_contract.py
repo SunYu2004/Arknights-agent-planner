@@ -1,0 +1,243 @@
+"""Tests for REQ-01, REQ-02, REQ-05, and R-001 parser/support-matrix contracts."""
+
+from __future__ import annotations
+
+import unittest
+
+from arknights_planner.models import CheckStatus
+from arknights_planner.parser import parse_roster
+from arknights_planner.reporter import check_data
+
+
+def _base_roster() -> dict:
+    return {
+        "schema_version": "0.1.0",
+        "operators": [
+            {
+                "id": "op_a",
+                "name": "甲",
+                "own": True,
+                "elite": 2,
+                "level": 60,
+                "skills": {"1": 7, "2": 8},
+                "source": "base_manual",
+            },
+            {
+                "id": "op_b",
+                "name": "乙",
+                "own": True,
+                "elite": 1,
+                "level": 60,
+                "skills": {"1": 7},
+                "source": "base_manual",
+            },
+        ],
+    }
+
+
+def _base_copilot(**overrides) -> dict:
+    doc = {
+        "stage_name": "TEST-1-1",
+        "difficulty": 1,
+        "opers": [{"name": "甲", "skill": 1}],
+        "groups": [{"name": "守门", "opers": [{"name": "乙", "skill": 1}]}],
+    }
+    doc.update(overrides)
+    return doc
+
+
+class TestParserAndContract(unittest.TestCase):
+    def test_req01_valid_normal_mode_int_and_str(self) -> None:
+        for diff in (1, "normal", "NORMAL", " Normal "):
+            rep = check_data(_base_copilot(difficulty=diff), _base_roster())
+            self.assertEqual(rep.status, CheckStatus.MATCHED, f"difficulty={diff!r}")
+            self.assertEqual(rep.stage, "TEST-1-1")
+
+    def test_req01_missing_stage_and_empty_group_report_field_paths(self) -> None:
+        cop = _base_copilot(stage_name="   ", groups=[{"name": "空组", "opers": []}])
+        rep = check_data(cop, _base_roster())
+        self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
+        paths = {i.field_path for i in rep.issues}
+        self.assertIn("copilot: $.stage_name", paths)
+        self.assertIn("copilot: $.groups[0].opers", paths)
+
+    def test_req01_both_opers_and_groups_empty_is_invalid(self) -> None:
+        cop = _base_copilot(opers=[], groups=[])
+        rep = check_data(cop, _base_roster())
+        self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.code == "empty_squad_requirements" for i in rep.issues))
+
+    def test_r001_difficulty_mutually_exclusive_null_vs_bool_vs_unsupported(self) -> None:
+        # Omitted, null, 0, 2, 3, "challenge" -> strictly UNSUPPORTED (no overlap with invalid_input)
+        for diff in (None, 0, 2, 3, "challenge", "hard"):
+            cop = _base_copilot(difficulty=diff)
+            rep = check_data(cop, _base_roster())
+            self.assertEqual(rep.status, CheckStatus.UNSUPPORTED, f"difficulty={diff!r}")
+            self.assertTrue(any(i.field_path == "copilot: $.difficulty" for i in rep.issues))
+
+        cop_omitted = _base_copilot()
+        del cop_omitted["difficulty"]
+        rep_omitted = check_data(cop_omitted, _base_roster())
+        self.assertEqual(rep_omitted.status, CheckStatus.UNSUPPORTED)
+        self.assertTrue(any(i.field_path == "copilot: $.difficulty" for i in rep_omitted.issues))
+
+        # Bool / list / dict -> strictly INVALID_INPUT (Python bool must NOT pass as int 1!)
+        for bad_diff in (True, False, [1], {"mode": 1}, 1.5):
+            rep_bad = check_data(_base_copilot(difficulty=bad_diff), _base_roster())
+            self.assertEqual(rep_bad.status, CheckStatus.INVALID_INPUT, f"difficulty={bad_diff!r}")
+            self.assertTrue(any(i.field_path == "copilot: $.difficulty" for i in rep_bad.issues))
+
+    def test_req01_invalid_takes_precedence_over_unsupported_difficulty(self) -> None:
+        cop = _base_copilot(stage_name="", difficulty=2)
+        rep = check_data(cop, _base_roster())
+        self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
+
+    def test_r001_strict_sentinels_module_and_unknown_requirement_keys(self) -> None:
+        # module: ANY non-null value (including 0, "", False, [], {}) MUST be UNSUPPORTED
+        for mod_val in (0, "", False, [], {}, 1, "X-3"):
+            cop = {
+                "stage_name": "TEST-MOD",
+                "difficulty": 1,
+                "opers": [{"name": "甲", "skill": 1, "requirements": {"module": mod_val}}],
+            }
+            rep = check_data(cop, _base_roster())
+            self.assertEqual(rep.status, CheckStatus.UNSUPPORTED, f"module={mod_val!r}")
+            self.assertTrue(
+                any(i.field_path == "copilot: $.opers[0].requirements.module" for i in rep.issues)
+            )
+
+        # module: None is allowed (no requirement)
+        cop_none = {
+            "stage_name": "TEST-MOD",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "skill": 1, "requirements": {"module": None}}],
+        }
+        self.assertEqual(check_data(cop_none, _base_roster()).status, CheckStatus.MATCHED)
+
+        # unknown requirement key: ANY non-null value (including False, 0, "", []) -> UNSUPPORTED
+        for unk_val in (False, 0, "", [], {}, True, "custom"):
+            cop = {
+                "stage_name": "TEST-UNK",
+                "difficulty": 1,
+                "opers": [{"name": "甲", "skill": 1, "requirements": {"trust": unk_val}}],
+            }
+            rep = check_data(cop, _base_roster())
+            self.assertEqual(rep.status, CheckStatus.UNSUPPORTED, f"trust={unk_val!r}")
+            self.assertTrue(
+                any(i.field_path == "copilot: $.opers[0].requirements.trust" for i in rep.issues)
+            )
+
+    def test_req05_potential_and_support_flags_and_missing_skill_with_threshold(self) -> None:
+        # potential 0 or 1 -> allowed; >= 2 -> UNSUPPORTED
+        for pot in (0, 1):
+            cop = {
+                "stage_name": "TEST-POT",
+                "difficulty": 1,
+                "opers": [{"name": "甲", "skill": 1, "requirements": {"potential": pot}}],
+            }
+            self.assertEqual(check_data(cop, _base_roster()).status, CheckStatus.MATCHED)
+
+        cop_pot2 = {
+            "stage_name": "TEST-POT",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "skill": 1, "requirements": {"potential": 2}}],
+        }
+        rep_pot2 = check_data(cop_pot2, _base_roster())
+        self.assertEqual(rep_pot2.status, CheckStatus.UNSUPPORTED)
+        self.assertTrue(
+            any(i.field_path == "copilot: $.opers[0].requirements.potential" for i in rep_pot2.issues)
+        )
+
+        # skill omitted with skill_level threshold -> UNSUPPORTED (never guess skill 1)
+        cop_noskill = {
+            "stage_name": "TEST-SKILL",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "requirements": {"skill_level": 7}}],
+        }
+        rep_noskill = check_data(cop_noskill, _base_roster())
+        self.assertEqual(rep_noskill.status, CheckStatus.UNSUPPORTED)
+        self.assertTrue(any(i.field_path == "copilot: $.opers[0].skill" for i in rep_noskill.issues))
+
+        # skill omitted WITHOUT skill_level threshold -> MATCHED & noted in unchecked
+        cop_noskill_ok = {
+            "stage_name": "TEST-SKILL",
+            "difficulty": 1,
+            "opers": [{"name": "甲"}],
+        }
+        rep_ok = check_data(cop_noskill_ok, _base_roster())
+        self.assertEqual(rep_ok.status, CheckStatus.MATCHED)
+        self.assertTrue(any("未指定技能序号" in u for u in rep_ok.unchecked))
+
+        # support unit flag -> UNSUPPORTED
+        cop_sup = {
+            "stage_name": "TEST-SUP",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "is_support": True}],
+        }
+        rep_sup = check_data(cop_sup, _base_roster())
+        self.assertEqual(rep_sup.status, CheckStatus.UNSUPPORTED)
+        self.assertTrue(any(i.field_path == "copilot: $.opers[0].is_support" for i in rep_sup.issues))
+
+    def test_req02_duplicate_roster_id_and_override_partial_merge_with_provenance(self) -> None:
+        # Duplicate id in base operators -> INVALID_INPUT
+        dup_roster = {
+            "operators": [
+                {"id": "op_a", "name": "甲", "own": True},
+                {"id": "op_a", "name": "甲", "own": False},
+            ]
+        }
+        rep_dup = check_data(_base_copilot(), dup_roster)
+        self.assertEqual(rep_dup.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.code == "duplicate_roster_id" for i in rep_dup.issues))
+
+        # Overrides only replace specified fields and skill subkeys while recording conflict provenance
+        roster_with_override = {
+            "operators": [
+                {
+                    "id": "op_g",
+                    "name": "丙",
+                    "own": True,
+                    "elite": 2,
+                    "level": 40,
+                    "skills": {"1": 7, "2": 7},
+                    "source": "base_sheet",
+                }
+            ],
+            "overrides": [
+                {
+                    "id": "op_g",
+                    "skills": {"2": 8},
+                    "source": "manual_patch",
+                }
+            ],
+        }
+        parsed = parse_roster(roster_with_override)
+        self.assertEqual(parsed.invalid_issues, ())
+        op_g = parsed.by_id["op_g"]
+        self.assertEqual(op_g.elite, 2)
+        self.assertEqual(op_g.level, 40)
+        self.assertEqual(op_g.skills["1"], 7)  # untouched
+        self.assertEqual(op_g.skills["2"], 8)  # overridden
+        self.assertEqual(len(op_g.conflicts), 1)
+        c = op_g.conflicts[0]
+        self.assertEqual(c.field, "skills.2")
+        self.assertEqual((c.old_value, c.old_source), (7, "base_sheet"))
+        self.assertEqual((c.new_value, c.new_source), (8, "manual_patch"))
+        self.assertTrue(any(i.code == "override_conflict_preserved" for i in parsed.warning_issues))
+
+    def test_bool_rejected_in_integer_fields(self) -> None:
+        cop = {
+            "stage_name": "TEST-BOOL",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "skill": True, "requirements": {"elite": True, "level": False}}],
+        }
+        rep = check_data(cop, _base_roster())
+        self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
+        paths = {i.field_path for i in rep.issues}
+        self.assertIn("copilot: $.opers[0].skill", paths)
+        self.assertIn("copilot: $.opers[0].requirements.elite", paths)
+        self.assertIn("copilot: $.opers[0].requirements.level", paths)
+
+
+if __name__ == "__main__":
+    unittest.main()

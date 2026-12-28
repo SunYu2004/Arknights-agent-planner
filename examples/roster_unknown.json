@@ -1,0 +1,39 @@
+{
+  "schema_version": "0.1.0",
+  "operators": [
+    {
+      "id": "op_alpha",
+      "name": "甲",
+      "own": true,
+      "elite": 2,
+      "level": 1,
+      "skills": {
+        "1": 7
+      },
+      "source": "manual"
+    },
+    {
+      "id": "op_beta",
+      "name": "乙",
+      "own": true,
+      "elite": 1,
+      "level": 60,
+      "skills": {
+        "1": 7
+      },
+      "source": "manual"
+    },
+    {
+      "id": "op_gamma",
+      "name": "丙",
+      "own": true,
+      "elite": 2,
+      "level": 40,
+      "skills": {
+        "1": 9,
+        "2": null
+      },
+      "source": "manual"
+    }
+  ]
+}
