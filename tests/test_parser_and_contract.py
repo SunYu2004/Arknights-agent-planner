@@ -338,6 +338,84 @@ class TestParserAndContract(unittest.TestCase):
             self.assertNotIn(forbidden, dumped)
         self.assertTrue(any(i.code == "override_conflict_preserved" for i in rep.issues))
 
+    def test_r006_dynamic_keys_and_overwritten_name_sanitized_in_json_and_text(self) -> None:
+        import json as _json
+        from arknights_planner.reporter import format_text_summary, report_to_dict
+
+        secret = "C:/Users/UID123456/private.json"
+        forbidden_tokens = ("C:/Users", "UID123456", "private.json", secret)
+
+        # Case 1: dynamic unknown requirement key is a sensitive path/UID
+        cop1 = {
+            "stage_name": "T",
+            "difficulty": 1,
+            "opers": [{"name": "A", "requirements": {secret: False}}],
+        }
+        ros1 = {"operators": [{"id": "a", "name": "A", "own": True}]}
+        rep1 = check_data(cop1, ros1)
+        self.assertEqual(rep1.status, CheckStatus.UNSUPPORTED)
+        out1 = _json.dumps(report_to_dict(rep1), ensure_ascii=False) + "\n" + format_text_summary(rep1)
+        for tok in forbidden_tokens:
+            self.assertNotIn(tok, out1)
+
+        # Case 2: dynamic invalid skill key is a sensitive path/UID
+        cop2 = {"stage_name": "T", "difficulty": 1, "opers": [{"name": "A"}]}
+        ros2 = {"operators": [{"id": "a", "name": "A", "own": True, "skills": {secret: 8}}]}
+        rep2 = check_data(cop2, ros2)
+        self.assertEqual(rep2.status, CheckStatus.INVALID_INPUT)
+        out2 = _json.dumps(report_to_dict(rep2), ensure_ascii=False) + "\n" + format_text_summary(rep2)
+        for tok in forbidden_tokens:
+            self.assertNotIn(tok, out2)
+
+        # Case 3: base name is sensitive path/UID and overwritten to "A"
+        ros3 = {
+            "operators": [{"id": "a", "name": secret, "own": True}],
+            "overrides": [{"id": "a", "name": "A"}],
+        }
+        parsed3 = parse_roster(ros3)
+        self.assertEqual(parsed3.by_id["a"].conflicts[0].old_value, secret)  # preserved in memory
+        rep3 = check_data(cop2, ros3)
+        self.assertEqual(rep3.status, CheckStatus.MATCHED)
+        out3 = _json.dumps(report_to_dict(rep3), ensure_ascii=False) + "\n" + format_text_summary(rep3)
+        for tok in forbidden_tokens:
+            self.assertNotIn(tok, out3)
+        self.assertTrue(any(i.code == "override_conflict_preserved" for i in rep3.issues))
+
+    def test_r012_explicit_null_roster_skills_and_overrides_rejected(self) -> None:
+        cop = {"stage_name": "T", "difficulty": 1, "opers": [{"name": "A"}]}
+
+        # Base entry skills: null -> INVALID_INPUT at roster: $.operators[0].skills
+        ros_base_null = {"operators": [{"id": "a", "name": "A", "own": True, "skills": None}]}
+        rep1 = check_data(cop, ros_base_null)
+        self.assertEqual(rep1.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.field_path == "roster: $.operators[0].skills" for i in rep1.issues))
+
+        # Override entry skills: null -> INVALID_INPUT at roster: $.overrides[0].skills
+        ros_ov_null = {
+            "operators": [{"id": "a", "name": "A", "own": True}],
+            "overrides": [{"id": "a", "skills": None}],
+        }
+        rep2 = check_data(cop, ros_ov_null)
+        self.assertEqual(rep2.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.field_path == "roster: $.overrides[0].skills" for i in rep2.issues))
+
+        # Omitted skills and {"2": null} remain valid
+        ros_omit = {"operators": [{"id": "a", "name": "A", "own": True}]}
+        ros_sub_null = {"operators": [{"id": "a", "name": "A", "own": True, "skills": {"2": None}}]}
+        self.assertEqual(check_data(cop, ros_omit).status, CheckStatus.MATCHED)
+        self.assertEqual(check_data(cop, ros_sub_null).status, CheckStatus.MATCHED)
+
+    def test_r013_lone_surrogate_in_memory_returns_invalid_input_without_crash(self) -> None:
+        cop = {"stage_name": "T", "difficulty": 1, "opers": [{"name": "A"}]}
+        ros = {
+            "operators": [{"id": "a", "name": "A", "own": True, "source": "\ud800"}],
+            "overrides": [{"id": "a", "own": False}],
+        }
+        rep = check_data(cop, ros)
+        self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.code == "invalid_unicode_surrogate" for i in rep.issues))
+        self.assertTrue(any(i.field_path == "roster: $.operators[0].source" for i in rep.issues))
+
 
 if __name__ == "__main__":
     unittest.main()

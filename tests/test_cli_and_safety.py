@@ -198,6 +198,48 @@ class TestCliAndSafety(unittest.TestCase):
             self.assertEqual(payload["status"], "invalid_input")
             self.assertTrue(any(i["code"] == "invalid_json_number" for i in payload["issues"]))
 
+    def test_r013_file_escaped_lone_surrogate_cli_returns_clean_invalid_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cop = td / "cop.json"
+            ros = td / "ros.json"
+            out = td / "out.json"
+            cop.write_text(
+                '{"stage_name":"T","difficulty":1,"opers":[{"name":"A"}]}',
+                encoding="utf-8",
+            )
+            # Escaped lone UTF-16 surrogate in JSON source field + override triggering conflict path
+            ros.write_text(
+                '{"operators":[{"id":"a","name":"A","own":true,"source":"\\ud800"}],'
+                '"overrides":[{"id":"a","own":false}]}',
+                encoding="utf-8",
+            )
+            rc, stdout_text, stderr_text = _run_cli_captured(
+                ["check", str(cop), str(ros), "--json-out", str(out)]
+            )
+            self.assertEqual(rc, 0, stderr_text)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(payload["status"], "invalid_input")
+            self.assertTrue(any(i["code"] == "invalid_unicode_surrogate" for i in payload["issues"]))
+            self.assertIn("invalid_input", stdout_text)
+
+            # Also verify lone surrogate in stage_name does not crash --json-out UTF-8 writing
+            cop_sur = td / "cop_sur.json"
+            out_sur = td / "out_sur.json"
+            cop_sur.write_text(
+                '{"stage_name":"\\ud800","difficulty":1,"opers":[{"name":"A"}]}',
+                encoding="utf-8",
+            )
+            ros_ok = td / "ros_ok.json"
+            ros_ok.write_text('{"operators":[{"id":"a","name":"A","own":true}]}', encoding="utf-8")
+            rc2, _, stderr2 = _run_cli_captured(
+                ["check", str(cop_sur), str(ros_ok), "--json-out", str(out_sur)]
+            )
+            self.assertEqual(rc2, 0, stderr2)
+            payload2 = json.loads(out_sur.read_text(encoding="utf-8"))
+            self.assertEqual(payload2["status"], "invalid_input")
+            self.assertIsNone(payload2["stage"])
+
     def test_req06_untrusted_doc_text_is_data_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)

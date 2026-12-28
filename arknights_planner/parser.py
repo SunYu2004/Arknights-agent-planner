@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -23,6 +24,10 @@ KNOWN_REQUIREMENT_KEYS = {"elite", "level", "skill_level", "module", "potential"
 SUPPORT_FLAG_KEYS = ("support", "is_support", "use_support")
 TOP_SUPPORT_OBJECT_KEYS = ("support_unit",)
 ALLOWED_OVERRIDE_FIELDS = {"name", "own", "elite", "level", "skills", "source", "id"}
+_SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)(uid|user|acct|account|token|secret|pass|pwd|home|path|key|auth|cookie|email)"
+)
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -43,14 +48,43 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"非标准 JSON 数值常量：{token}")
 
 
+def _safe_hash8(raw_text: str) -> str:
+    """Deterministic hash that never raises on lone UTF-16 surrogates (R-013)."""
+    return hashlib.sha256(raw_text.encode("utf-8", errors="surrogatepass")).hexdigest()[:8]
+
+
 def _safe_source_tag(raw_source: str) -> str:
-    """Return a privacy-safe deterministic source identifier without echoing raw paths/UIDs (R-006)."""
-    digest = hashlib.sha256(raw_source.encode("utf-8")).hexdigest()[:8]
-    return f"source#{digest}"
+    """Return a privacy-safe deterministic source identifier without echoing raw paths/UIDs (R-006, R-013)."""
+    return f"source#{_safe_hash8(raw_source)}"
 
 
-def _find_nonfinite_floats(value: Any, path: str, role: str, out: list[Issue]) -> None:
-    """Detect NaN/Infinity/-Infinity even when check_data is called with in-memory Python objects (R-011)."""
+def _has_lone_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _is_safe_public_key(key: str) -> bool:
+    if not _SAFE_KEY_RE.match(key):
+        return False
+    if _SENSITIVE_KEY_RE.search(key):
+        return False
+    return True
+
+
+def _safe_key_label(key: str) -> str:
+    """Keep normal field identifiers readable while redacting path/account/sensitive dynamic keys (R-006)."""
+    if _is_safe_public_key(key):
+        return key
+    return f"key#{_safe_hash8(key)}"
+
+
+def _child_key_path(parent_path: str, key: str) -> str:
+    if _is_safe_public_key(key):
+        return f"{parent_path}.{key}"
+    return f"{parent_path}[key#{_safe_hash8(key)}]"
+
+
+def _find_invalid_json_primitives(value: Any, path: str, role: str, out: list[Issue]) -> None:
+    """Detect NaN/Infinity (R-011) and lone UTF-16 surrogates (R-013) anywhere in JSON data."""
     if isinstance(value, float):
         if not math.isfinite(value):
             out.append(
@@ -62,12 +96,36 @@ def _find_nonfinite_floats(value: Any, path: str, role: str, out: list[Issue]) -
                     next_action=f"请移除 {role}: {path} 中的 NaN/Infinity 并使用标准 JSON 数值",
                 )
             )
+    elif isinstance(value, str):
+        if _has_lone_surrogate(value):
+            out.append(
+                Issue(
+                    code="invalid_unicode_surrogate",
+                    severity="error",
+                    field_path=f"{role}: {path}",
+                    message="包含无法正常 UTF-8 编码的孤立 UTF-16 代理字符",
+                    next_action=f"请修正 {role}: {path} 中的非法 Unicode 转义字符",
+                )
+            )
     elif isinstance(value, dict):
         for k, v in value.items():
-            _find_nonfinite_floats(v, f"{path}.{k}", role, out)
+            if not isinstance(k, str):
+                continue
+            child_path = _child_key_path(path, k)
+            if _has_lone_surrogate(k):
+                out.append(
+                    Issue(
+                        code="invalid_unicode_surrogate",
+                        severity="error",
+                        field_path=f"{role}: {child_path}",
+                        message="对象键名包含无法正常 UTF-8 编码的孤立 UTF-16 代理字符",
+                        next_action=f"请修正 {role}: {child_path} 的非法 Unicode 键名",
+                    )
+                )
+            _find_invalid_json_primitives(v, child_path, role, out)
     elif isinstance(value, list):
         for idx, item in enumerate(value):
-            _find_nonfinite_floats(item, f"{path}[{idx}]", role, out)
+            _find_invalid_json_primitives(item, f"{path}[{idx}]", role, out)
 
 
 def read_json_readonly(path: Path, role: str) -> tuple[Optional[Any], dict[str, Any], Optional[Issue]]:
@@ -321,10 +379,12 @@ def _parse_candidate(
                 if k in KNOWN_REQUIREMENT_KEYS:
                     continue
                 if req_raw[k] is not None:
+                    safe_path = _child_key_path(f"{field_path}.requirements", k)
+                    safe_label = _safe_key_label(k)
                     unsupported.append(
                         (
-                            f"copilot: {field_path}.requirements.{k}",
-                            f"不支持未定义练度限制字段 {k}（值类型 {type(req_raw[k]).__name__}，具体值已脱敏省略）",
+                            f"copilot: {safe_path}",
+                            f"不支持未定义练度限制字段 {safe_label}（值类型 {type(req_raw[k]).__name__}，具体值已脱敏省略）",
                         )
                     )
 
@@ -372,7 +432,7 @@ def parse_copilot(data: Any) -> ParsedCopilot:
         )
         return ParsedCopilot(None, (), tuple(invalid_issues), (), ())
 
-    _find_nonfinite_floats(data, "$", "copilot", invalid_issues)
+    _find_invalid_json_primitives(data, "$", "copilot", invalid_issues)
 
     # stage_name
     stage: Optional[str] = None
@@ -386,7 +446,7 @@ def parse_copilot(data: Any) -> ParsedCopilot:
                 next_action="请在作业 JSON 顶层补充非空字符串 stage_name",
             )
         )
-    else:
+    elif not _has_lone_surrogate(data["stage_name"]):
         stage = data["stage_name"].strip()
 
     # difficulty: strictly mutually exclusive (R-001)
@@ -611,27 +671,29 @@ def _validate_skills_dict(
     field_prefix: str,
     invalid_issues: list[Issue],
 ) -> Optional[dict[str, Optional[int]]]:
-    if raw_skills is None:
-        return {}
+    """Validate an explicit skills field: MUST be a dict, never null (R-012)."""
     if not isinstance(raw_skills, dict):
         invalid_issues.append(
             Issue(
                 code="invalid_roster_skills",
                 severity="error",
                 field_path=f"roster: {field_prefix}.skills",
-                message="skills 必须为对象或 null",
+                message="skills 存在时必须为 JSON 对象（不能为 null 或其他类型）",
+                next_action=f"请将 roster: {field_prefix}.skills 修正为对象（如 {{\"2\": null}}）或省略该字段",
             )
         )
         return None
     parsed: dict[str, Optional[int]] = {}
     for k, v in raw_skills.items():
         if k not in VALID_SKILL_KEYS:
+            safe_path = _child_key_path(f"{field_prefix}.skills", str(k))
+            safe_label = _safe_key_label(str(k))
             invalid_issues.append(
                 Issue(
                     code="invalid_roster_skill_key",
                     severity="error",
-                    field_path=f"roster: {field_prefix}.skills.{k}",
-                    message="skills 的键仅允许 '1'、'2' 或 '3'",
+                    field_path=f"roster: {safe_path}",
+                    message=f"skills 的键仅允许 '1'、'2' 或 '3'（非法键：{safe_label}）",
                 )
             )
             continue
@@ -668,7 +730,7 @@ def parse_roster(data: Any) -> ParsedRoster:
         )
         return ParsedRoster({}, {}, tuple(invalid_issues), ())
 
-    _find_nonfinite_floats(data, "$", "roster", invalid_issues)
+    _find_invalid_json_primitives(data, "$", "roster", invalid_issues)
 
     raw_ops = data.get("operators")
     if not isinstance(raw_ops, list):
@@ -712,13 +774,14 @@ def parse_roster(data: Any) -> ParsedRoster:
         op_id = op_id_raw.strip()
 
         if op_id in by_id:
+            safe_id = _safe_key_label(op_id)
             invalid_issues.append(
                 Issue(
                     code="duplicate_roster_id",
                     severity="error",
                     field_path=f"roster: {prefix}.id",
-                    message=f"个人阵容存在重复的唯一干员身份 id='{op_id}'",
-                    next_action=f"请合并重复的 id='{op_id}' 或改用 overrides 覆盖指定字段",
+                    message=f"个人阵容存在重复的唯一干员身份 id='{safe_id}'",
+                    next_action=f"请合并重复的 id='{safe_id}' 或改用 overrides 覆盖指定字段",
                 )
             )
             continue
@@ -796,8 +859,11 @@ def parse_roster(data: Any) -> ParsedRoster:
             else:
                 level = lv
 
-        skills = _validate_skills_dict(item.get("skills"), prefix, invalid_issues)
-        if skills is None:
+        if "skills" in item:
+            skills = _validate_skills_dict(item["skills"], prefix, invalid_issues)
+            if skills is None:
+                skills = {}
+        else:
             skills = {}
 
         field_sources: dict[str, str] = {}
@@ -820,15 +886,15 @@ def parse_roster(data: Any) -> ParsedRoster:
         )
 
     # Apply optional overrides (in-memory only, field-level, preserving conflict provenance)
-    raw_overrides = data.get("overrides")
-    if raw_overrides is not None:
+    if "overrides" in data:
+        raw_overrides = data["overrides"]
         if not isinstance(raw_overrides, list):
             invalid_issues.append(
                 Issue(
                     code="invalid_roster_overrides",
                     severity="error",
                     field_path="roster: $.overrides",
-                    message="overrides 必须为数组或 null",
+                    message="overrides 存在时必须为数组（不能为 null 或其他类型）",
                 )
             )
         else:
@@ -859,25 +925,28 @@ def parse_roster(data: Any) -> ParsedRoster:
                 ov_id = ov_id_raw.strip()
 
                 if ov_id not in by_id:
+                    safe_id = _safe_key_label(ov_id)
                     invalid_issues.append(
                         Issue(
                             code="override_target_not_found",
                             severity="error",
                             field_path=f"roster: {prefix}.id",
-                            message=f"overrides 指向的 id='{ov_id}' 在 operators 中不存在",
-                            next_action=f"请先在 operators 中登记 id='{ov_id}' 或修正 overrides.id",
+                            message=f"overrides 指向的 id='{safe_id}' 在 operators 中不存在",
+                            next_action=f"请先在 operators 中登记 id='{safe_id}' 或修正 overrides.id",
                         )
                     )
                     continue
 
-                for k in ov:
+                for k in sorted(ov.keys()):
                     if k not in ALLOWED_OVERRIDE_FIELDS:
+                        safe_path = _child_key_path(prefix, str(k))
+                        safe_label = _safe_key_label(str(k))
                         invalid_issues.append(
                             Issue(
                                 code="invalid_override_field",
                                 severity="error",
-                                field_path=f"roster: {prefix}.{k}",
-                                message=f"overrides 不支持未知字段 '{k}'",
+                                field_path=f"roster: {safe_path}",
+                                message=f"overrides 不支持未知字段 '{safe_label}'",
                             )
                         )
 
@@ -969,7 +1038,7 @@ def parse_roster(data: Any) -> ParsedRoster:
                     else:
                         _apply_scalar("level", lv)
 
-                if "skills" in ov and ov["skills"] is not None:
+                if "skills" in ov:
                     ov_skills = _validate_skills_dict(ov["skills"], prefix, invalid_issues)
                     if ov_skills is not None:
                         for skey, sval in ov_skills.items():
@@ -1009,21 +1078,28 @@ def parse_roster(data: Any) -> ParsedRoster:
             )
         for conflict in rec.conflicts:
             if conflict.old_value is not None:
-                # Keep raw old_source/new_source in rec.conflicts (in-memory),
-                # but emit only privacy-safe source tags in report output (R-006).
+                # Keep raw old_value/old_source/new_source in rec.conflicts (in-memory),
+                # emit privacy-safe source tags and omit historical string values in report output (R-006).
                 old_tag = _safe_source_tag(conflict.old_source)
                 new_tag = _safe_source_tag(conflict.new_source)
+                if conflict.field == "name":
+                    msg = (
+                        f"手填覆盖冲突已保留来源：{rec.name}（id={rec.id}）的 name "
+                        f"已由历史名称（{old_tag}，原值已脱敏省略）覆盖为当前名称（{new_tag}）"
+                    )
+                else:
+                    msg = (
+                        f"手填覆盖冲突已保留来源：{rec.name}（id={rec.id}）的 {conflict.field} "
+                        f"由 {conflict.old_value!r}（{old_tag}）覆盖为 "
+                        f"{conflict.new_value!r}（{new_tag}）"
+                    )
                 warning_issues.append(
                     Issue(
                         code="override_conflict_preserved",
                         severity="info",
                         field_path=f"roster: id={rec.id}.{conflict.field}",
                         operator=rec.name,
-                        message=(
-                            f"手填覆盖冲突已保留来源：{rec.name}（id={rec.id}）的 {conflict.field} "
-                            f"由 {conflict.old_value!r}（{old_tag}）覆盖为 "
-                            f"{conflict.new_value!r}（{new_tag}）"
-                        ),
+                        message=msg,
                     )
                 )
 
