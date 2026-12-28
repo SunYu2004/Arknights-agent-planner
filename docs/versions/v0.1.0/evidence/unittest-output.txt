@@ -1,15 +1,20 @@
-Tested Commit: 68926a9d9346e7bcd411e09445900721b71dafaf
+Tested Commit: 9798f2df53d5777602c15d180c1729fb5df99eb8
 Runtime: Python 3.10.5 (stdlib only, PYTHONPATH cleared)
+Branch Coverage Note: hardlink_executed=True, win_case_executed=True (symlink not tested under non-admin Windows)
 Command: python -m unittest discover -s tests -v
 ExitCode: 0
 
 test_r004_refuses_overwrite_of_input_same_file_and_aliases (test_cli_and_safety.TestCliAndSafety) ... ok
 test_r004_req06_privacy_sanitization_no_paths_or_account_filenames_in_report (test_cli_and_safety.TestCliAndSafety) ... ok
 test_r005_root_cli_runs_examples_without_install_and_preserves_inputs (test_cli_and_safety.TestCliAndSafety) ... ok
+test_r011_file_nan_json_rejected_as_invalid_input (test_cli_and_safety.TestCliAndSafety) ... ok
 test_req06_missing_file_and_bad_json_do_not_leak_paths (test_cli_and_safety.TestCliAndSafety) ... ok
 test_req06_untrusted_doc_text_is_data_only (test_cli_and_safety.TestCliAndSafety) ... ok
 test_r002_ambiguous_name_shared_capacity_three_slots_two_real_ids (test_matching_and_logic.TestMatchingAndLogic) ... ok
 test_r003_unknown_own_does_not_mask_known_skill_or_elite_deficit (test_matching_and_logic.TestMatchingAndLogic) ... ok
+test_r008_unknown_elite_with_level_requirement_requires_elite_info (test_matching_and_logic.TestMatchingAndLogic) ... ok
+test_r009_real_id_cannot_collide_with_unregistered_virtual_key (test_matching_and_logic.TestMatchingAndLogic) ... ok
+test_r010_duplicate_operator_different_thresholds_order_invariant_prefers_lower (test_matching_and_logic.TestMatchingAndLogic) ... ok
 test_req02_higher_elite_ignores_lower_tier_level_and_skill1_does_not_substitute_skill2 (test_matching_and_logic.TestMatchingAndLogic) ... ok
 test_req02_unrequested_attributes_not_asked (test_matching_and_logic.TestMatchingAndLogic) ... ok
 test_req03_candidate_order_invariance (test_matching_and_logic.TestMatchingAndLogic) ... ok
@@ -22,6 +27,9 @@ test_req05_no_invented_substitutes (test_matching_and_logic.TestMatchingAndLogic
 test_bool_rejected_in_integer_fields (test_parser_and_contract.TestParserAndContract) ... ok
 test_r001_difficulty_mutually_exclusive_null_vs_bool_vs_unsupported (test_parser_and_contract.TestParserAndContract) ... ok
 test_r001_strict_sentinels_module_and_unknown_requirement_keys (test_parser_and_contract.TestParserAndContract) ... ok
+test_r006_source_and_arbitrary_unsupported_values_sanitized_in_report (test_parser_and_contract.TestParserAndContract) ... ok
+test_r007_explicit_null_opers_or_groups_is_invalid_input (test_parser_and_contract.TestParserAndContract) ... ok
+test_r011_nonstandard_json_nan_infinity_rejected_in_memory_and_files (test_parser_and_contract.TestParserAndContract) ... ok
 test_req01_both_opers_and_groups_empty_is_invalid (test_parser_and_contract.TestParserAndContract) ... ok
 test_req01_invalid_takes_precedence_over_unsupported_difficulty (test_parser_and_contract.TestParserAndContract) ... ok
 test_req01_missing_stage_and_empty_group_report_field_paths (test_parser_and_contract.TestParserAndContract) ... ok
@@ -30,6 +38,6 @@ test_req02_duplicate_roster_id_and_override_partial_merge_with_provenance (test_
 test_req05_potential_and_support_flags_and_missing_skill_with_threshold (test_parser_and_contract.TestParserAndContract) ... ok
 System.Management.Automation.RemoteException
 ----------------------------------------------------------------------
-Ran 25 tests in 0.358s
+Ran 32 tests in 0.316s
 System.Management.Automation.RemoteException
 OK
