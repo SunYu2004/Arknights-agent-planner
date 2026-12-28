@@ -5,14 +5,14 @@
 | 当前版本 | v0.1.0 · 首次数据契约，按大版本规划 |
 | 分支 | `version/v0.1.0` |
 | 基线提交 | `c8930fbd1134827138027f04573317ee82682e09` |
-| 阶段 | **修复第 1 轮完成 → 待复核（review-r2）** |
+| 阶段 | **修复第 2 轮完成 → 待最终复核（review-r3）** |
 | 冻结规划稿 | 第 2 稿 [01-plan-v2.md](../docs/versions/v0.1.0/01-plan-v2.md) · 提交 `e1a79a6`（`e1a79a67bb2595482d0ca39b41d8f04820690e23`） |
 | 负责人批准记录 | 2026-12-28 16:24 批准第 2 稿及 4 项推荐语义，授权实现、测试、报告、用户说明并委派独立 GPT 审查（范围内缺陷直接修复并复核，最多两轮） |
-| 被测代码提交（第 1 轮修复后） | `9798f2d`（`9798f2df53d5777602c15d180c1729fb5df99eb8`） |
-| 开发 | 6 / 6 已实现并完成初审全部 5 项 P1 与 1 项 P2 修复；32 项 `unittest` 与 6 组 CLI 示例全通过 |
-| GPT 规划评议 | 已完成 1 次（Codex `gpt-6.3-astra`，目标 `f930236`，归档于 [plan-review.md](../docs/versions/v0.1.0/plan-review.md)） |
-| GPT 代码审查 | 初审 [review-r1.md](../docs/versions/v0.1.0/review-r1.md)（目标 `edf8cd2`，发现 R-006～R-011）；第 1 轮修复见 [fixes-r1.md](../docs/versions/v0.1.0/fixes-r1.md)，即将委派全新独立复核 `review-r2` |
-| 修复轮次 | 1 / 2（剩余 1 轮；规划评议不计入） |
+| 被测代码提交（第 2 轮修复后） | `1776898`（`1776898e873ff632db725f7624b2585887749b63`） |
+| 开发 | 6 / 6 已实现并完成两轮审查全部发现修复；36 项 `unittest` 与 6 组 CLI 示例全通过 |
+| GPT 规划评议 | 已完成 1 次（Codex `gpt-6.3-astra`，目标 `f930236`，见 [plan-review.md](../docs/versions/v0.1.0/plan-review.md)） |
+| GPT 代码审查 | 初审 [review-r1.md](../docs/versions/v0.1.0/review-r1.md) → [fixes-r1.md](../docs/versions/v0.1.0/fixes-r1.md) → 第 1 次复核 [review-r2.md](../docs/versions/v0.1.0/review-r2.md)（关闭 R-007～R-011；剩余 R-006/R-012/R-013）→ [fixes-r2.md](../docs/versions/v0.1.0/fixes-r2.md)，即将发起全新独立复核 `review-r3` |
+| 修复轮次 | 2 / 2（已达本版上限，剩余 0 轮；规划评议不计入） |
 | 验收 | 未接受 |
 
-**一句话概括**　已完整归档 GPT 初审并完成第 1 轮修复（全部 5 项 P1 与 1 项 P2 均已修复并补回归测试，32 项测试全通过），即将提交新候选并委派全新独立 GPT 复核线程；当前无需负责人介入。
+**一句话概括**　已完整归档 `review-r2` 并完成第 2 轮全部修复（R-006 动态键与旧名脱敏、R-012 显式 `skills: null` 校验、R-013 孤立代理字符防护，36 项测试全通过），即将提交新候选并委派全新独立 GPT 复核 `review-r3`；当前无需负责人介入。
