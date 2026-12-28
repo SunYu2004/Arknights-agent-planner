@@ -1,0 +1,2 @@
+*.md text eol=lf
+docs/reference/original.md -text
