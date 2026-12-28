@@ -278,6 +278,64 @@ class TestMatchingAndLogic(unittest.TestCase):
         self.assertEqual(rep.status, CheckStatus.NOT_SATISFIED)
         self.assertIsNone(rep.assignments[0].assigned_operator_name)
 
+    def test_r008_unknown_elite_with_level_requirement_requires_elite_info(self) -> None:
+        # Strictly follows frozen Plan v2 §2.3: req_level=50 with elite=None -> NEEDS_INFO (ask elite)
+        cop = {
+            "stage_name": "TEST-R008",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "requirements": {"level": 50}}],
+        }
+        roster = {
+            "operators": [
+                {"id": "op_a", "name": "甲", "own": True, "elite": None, "level": 50},
+            ]
+        }
+        rep = check_data(cop, roster)
+        self.assertEqual(rep.status, CheckStatus.NEEDS_INFO)
+        self.assertTrue(any("精英阶段" in mf for mf in rep.assignments[0].missing_fields))
+
+    def test_r009_real_id_cannot_collide_with_unregistered_virtual_key(self) -> None:
+        # Real operator id literally named "unregistered::B" for operator A must NOT collide with unregistered B
+        cop = {
+            "stage_name": "TEST-R009",
+            "difficulty": 1,
+            "opers": [{"name": "A"}, {"name": "B"}],
+        }
+        roster = {
+            "operators": [
+                {"id": "unregistered::B", "name": "A", "own": True},
+            ]
+        }
+        rep = check_data(cop, roster)
+        self.assertEqual(rep.status, CheckStatus.NEEDS_INFO)
+        by_slot = {a.slot_id: a for a in rep.assignments}
+        self.assertEqual(by_slot["oper_0"].status, "satisfied")
+        self.assertEqual(by_slot["oper_0"].assigned_operator_id, "unregistered::B")
+        self.assertEqual(by_slot["oper_1"].status, "needs_info")
+        self.assertFalse(any(i.code == "operator_conflict" for i in rep.issues))
+
+    def test_r010_duplicate_operator_different_thresholds_order_invariant_prefers_lower(self) -> None:
+        cand_8 = {"name": "甲", "skill": 2, "requirements": {"skill_level": 8}}
+        cand_9 = {"name": "甲", "skill": 2, "requirements": {"skill_level": 9}}
+        roster = {
+            "operators": [
+                {"id": "op_a", "name": "甲", "own": True, "skills": {"2": None}},
+            ]
+        }
+        rep_89 = check_data(
+            {"stage_name": "TEST-R010", "difficulty": 1, "groups": [{"name": "G", "opers": [cand_8, cand_9]}]},
+            roster,
+        )
+        rep_98 = check_data(
+            {"stage_name": "TEST-R010", "difficulty": 1, "groups": [{"name": "G", "opers": [cand_9, cand_8]}]},
+            roster,
+        )
+        self.assertEqual(rep_89.status, CheckStatus.NEEDS_INFO)
+        self.assertEqual(rep_98.status, CheckStatus.NEEDS_INFO)
+        self.assertEqual(rep_89.next_steps, rep_98.next_steps)
+        self.assertIn("至少 8", rep_89.next_steps[0])
+        self.assertIn("至少 8", rep_98.next_steps[0])
+
 
 if __name__ == "__main__":
     unittest.main()

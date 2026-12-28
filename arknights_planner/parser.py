@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,7 +34,40 @@ def _is_nonempty_str(value: Any) -> bool:
 
 
 def _is_json_scalar(value: Any) -> bool:
-    return value is None or isinstance(value, (str, int, float, bool))
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, (str, int, bool))
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"非标准 JSON 数值常量：{token}")
+
+
+def _safe_source_tag(raw_source: str) -> str:
+    """Return a privacy-safe deterministic source identifier without echoing raw paths/UIDs (R-006)."""
+    digest = hashlib.sha256(raw_source.encode("utf-8")).hexdigest()[:8]
+    return f"source#{digest}"
+
+
+def _find_nonfinite_floats(value: Any, path: str, role: str, out: list[Issue]) -> None:
+    """Detect NaN/Infinity/-Infinity even when check_data is called with in-memory Python objects (R-011)."""
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            out.append(
+                Issue(
+                    code="invalid_json_number",
+                    severity="error",
+                    field_path=f"{role}: {path}",
+                    message="包含非标准 JSON 数值（NaN 或 Infinity）",
+                    next_action=f"请移除 {role}: {path} 中的 NaN/Infinity 并使用标准 JSON 数值",
+                )
+            )
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _find_nonfinite_floats(v, f"{path}.{k}", role, out)
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            _find_nonfinite_floats(item, f"{path}[{idx}]", role, out)
 
 
 def read_json_readonly(path: Path, role: str) -> tuple[Optional[Any], dict[str, Any], Optional[Issue]]:
@@ -72,7 +106,7 @@ def read_json_readonly(path: Path, role: str) -> tuple[Optional[Any], dict[str, 
         )
 
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
         return (
             None,
@@ -83,6 +117,18 @@ def read_json_readonly(path: Path, role: str) -> tuple[Optional[Any], dict[str, 
                 field_path=f"{role}: $",
                 message=f"{role} JSON 语法错误（第 {exc.lineno} 行第 {exc.colno} 列）",
                 next_action=f"请修正 {role} 文件的 JSON 语法后重试",
+            ),
+        )
+    except ValueError:
+        return (
+            None,
+            digest,
+            Issue(
+                code="invalid_json_number",
+                severity="error",
+                field_path=f"{role}: $",
+                message=f"{role} 包含非标准 JSON 数值常量（如 NaN/Infinity）",
+                next_action=f"请修正 {role} 文件中的非标准数值后重试",
             ),
         )
 
@@ -261,15 +307,16 @@ def _parse_candidate(
                     )
 
             # module: strictly omitted or null means no requirement; ANY non-null value is unsupported (R-001)
+            # Do not echo arbitrary raw values in report output (R-006)
             if "module" in req_raw and req_raw["module"] is not None:
                 unsupported.append(
                     (
                         f"copilot: {field_path}.requirements.module",
-                        f"不支持模组限制（module={req_raw['module']!r}）",
+                        f"不支持模组限制（值类型 {type(req_raw['module']).__name__}，具体值已脱敏省略）",
                     )
                 )
 
-            # unknown keys in requirements: any non-null value is strictly unsupported (R-001)
+            # unknown keys in requirements: any non-null value is strictly unsupported (R-001, R-006)
             for k in sorted(req_raw.keys()):
                 if k in KNOWN_REQUIREMENT_KEYS:
                     continue
@@ -277,7 +324,7 @@ def _parse_candidate(
                     unsupported.append(
                         (
                             f"copilot: {field_path}.requirements.{k}",
-                            f"不支持未定义练度限制字段 {k}={req_raw[k]!r}",
+                            f"不支持未定义练度限制字段 {k}（值类型 {type(req_raw[k]).__name__}，具体值已脱敏省略）",
                         )
                     )
 
@@ -324,6 +371,8 @@ def parse_copilot(data: Any) -> ParsedCopilot:
             )
         )
         return ParsedCopilot(None, (), tuple(invalid_issues), (), ())
+
+    _find_nonfinite_floats(data, "$", "copilot", invalid_issues)
 
     # stage_name
     stage: Optional[str] = None
@@ -381,7 +430,7 @@ def parse_copilot(data: Any) -> ParsedCopilot:
                         code="unsupported_difficulty",
                         severity="error",
                         field_path="copilot: $.difficulty",
-                        message=f"不支持的难度模式 difficulty={diff!r}（v0.1.0 仅支持显式普通模式 1 或 'normal'）",
+                        message="不支持的非普通难度字符串模式（v0.1.0 仅支持显式普通模式 1 或 'normal'，原文本已脱敏省略）",
                         next_action="v0.1.0 仅支持普通模式作业，请更换普通关作业",
                     )
                 )
@@ -422,44 +471,47 @@ def parse_copilot(data: Any) -> ParsedCopilot:
                 )
             )
 
-    # opers & groups
-    raw_opers = data.get("opers")
-    raw_groups = data.get("groups")
+    # opers & groups: distinguish omitted key vs explicit null (R-007)
+    has_opers = "opers" in data
+    has_groups = "groups" in data
+    opers_valid_type = True
+    groups_valid_type = True
 
     opers_list: list[Any] = []
-    if raw_opers is not None:
+    if has_opers:
+        raw_opers = data["opers"]
         if not isinstance(raw_opers, list):
+            opers_valid_type = False
             invalid_issues.append(
                 Issue(
                     code="invalid_opers",
                     severity="error",
                     field_path="copilot: $.opers",
-                    message="opers 必须为数组",
+                    message="opers 存在时必须为数组（不能为 null 或其他类型）",
+                    next_action="请将 $.opers 修正为数组或省略该字段",
                 )
             )
         else:
             opers_list = raw_opers
 
     groups_list: list[Any] = []
-    if raw_groups is not None:
+    if has_groups:
+        raw_groups = data["groups"]
         if not isinstance(raw_groups, list):
+            groups_valid_type = False
             invalid_issues.append(
                 Issue(
                     code="invalid_groups",
                     severity="error",
                     field_path="copilot: $.groups",
-                    message="groups 必须为数组",
+                    message="groups 存在时必须为数组（不能为 null 或其他类型）",
+                    next_action="请将 $.groups 修正为数组或省略该字段",
                 )
             )
         else:
             groups_list = raw_groups
 
-    if (
-        (raw_opers is None or isinstance(raw_opers, list))
-        and (raw_groups is None or isinstance(raw_groups, list))
-        and len(opers_list) == 0
-        and len(groups_list) == 0
-    ):
+    if opers_valid_type and groups_valid_type and len(opers_list) == 0 and len(groups_list) == 0:
         invalid_issues.append(
             Issue(
                 code="empty_squad_requirements",
@@ -615,6 +667,8 @@ def parse_roster(data: Any) -> ParsedRoster:
             )
         )
         return ParsedRoster({}, {}, tuple(invalid_issues), ())
+
+    _find_nonfinite_floats(data, "$", "roster", invalid_issues)
 
     raw_ops = data.get("operators")
     if not isinstance(raw_ops, list):
@@ -955,6 +1009,10 @@ def parse_roster(data: Any) -> ParsedRoster:
             )
         for conflict in rec.conflicts:
             if conflict.old_value is not None:
+                # Keep raw old_source/new_source in rec.conflicts (in-memory),
+                # but emit only privacy-safe source tags in report output (R-006).
+                old_tag = _safe_source_tag(conflict.old_source)
+                new_tag = _safe_source_tag(conflict.new_source)
                 warning_issues.append(
                     Issue(
                         code="override_conflict_preserved",
@@ -963,8 +1021,8 @@ def parse_roster(data: Any) -> ParsedRoster:
                         operator=rec.name,
                         message=(
                             f"手填覆盖冲突已保留来源：{rec.name}（id={rec.id}）的 {conflict.field} "
-                            f"由 {conflict.old_value!r}（来源 {conflict.old_source}）覆盖为 "
-                            f"{conflict.new_value!r}（来源 {conflict.new_source}）"
+                            f"由 {conflict.old_value!r}（{old_tag}）覆盖为 "
+                            f"{conflict.new_value!r}（{new_tag}）"
                         ),
                     )
                 )

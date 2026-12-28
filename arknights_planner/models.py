@@ -85,15 +85,26 @@ class Issue:
     next_action: Optional[str] = None
 
 
+@dataclass(frozen=True, order=True)
+class OpVertexKey:
+    """Typed right-hand vertex key preventing collisions between real IDs and virtual keys (R-009)."""
+
+    kind: str  # "real" | "unreg_id" | "unreg_name"
+    value: str
+
+
 @dataclass(frozen=True)
 class EvaluatedEdge:
     slot_id: str
-    op_key: str
+    op_key: OpVertexKey
     operator_id: Optional[str]
     operator_name: str
     candidate_field_path: str
     skill: Optional[int]
     state: EdgeState
+    req_elite: int = 0
+    req_level: int = 0
+    req_skill_level: int = 0
     hard_failures: tuple[str, ...] = ()
     unsupported_reasons: tuple[tuple[str, str], ...] = ()
     missing_fields: tuple[str, ...] = ()

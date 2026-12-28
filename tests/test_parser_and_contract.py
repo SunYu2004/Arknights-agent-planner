@@ -238,6 +238,106 @@ class TestParserAndContract(unittest.TestCase):
         self.assertIn("copilot: $.opers[0].requirements.elite", paths)
         self.assertIn("copilot: $.opers[0].requirements.level", paths)
 
+    def test_r007_explicit_null_opers_or_groups_is_invalid_input(self) -> None:
+        # Valid opers + explicit groups: null -> INVALID_INPUT ($.groups)
+        cop1 = {
+            "stage_name": "TEST-NULL-GRP",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "skill": 1}],
+            "groups": None,
+        }
+        rep1 = check_data(cop1, _base_roster())
+        self.assertEqual(rep1.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.field_path == "copilot: $.groups" for i in rep1.issues))
+
+        # Valid groups + explicit opers: null -> INVALID_INPUT ($.opers)
+        cop2 = {
+            "stage_name": "TEST-NULL-OP",
+            "difficulty": 1,
+            "opers": None,
+            "groups": [{"name": "守门", "opers": [{"name": "乙", "skill": 1}]}],
+        }
+        rep2 = check_data(cop2, _base_roster())
+        self.assertEqual(rep2.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.field_path == "copilot: $.opers" for i in rep2.issues))
+
+        # Omitted groups (not present) with valid opers -> MATCHED
+        cop3 = {
+            "stage_name": "TEST-OMIT-GRP",
+            "difficulty": 1,
+            "opers": [{"name": "甲", "skill": 1}],
+        }
+        self.assertEqual(check_data(cop3, _base_roster()).status, CheckStatus.MATCHED)
+
+    def test_r011_nonstandard_json_nan_infinity_rejected_in_memory_and_files(self) -> None:
+        # In-memory check_data with NaN / Infinity in actions
+        for bad_num in (float("nan"), float("inf"), float("-inf")):
+            cop = {
+                "stage_name": "TEST-NAN",
+                "difficulty": 1,
+                "opers": [{"name": "甲"}],
+                "actions": [bad_num],
+            }
+            rep = check_data(cop, _base_roster())
+            self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
+            self.assertTrue(any(i.code == "invalid_json_number" for i in rep.issues))
+
+    def test_r006_source_and_arbitrary_unsupported_values_sanitized_in_report(self) -> None:
+        roster = {
+            "operators": [
+                {
+                    "id": "op_a",
+                    "name": "甲",
+                    "own": True,
+                    "elite": 2,
+                    "level": 1,
+                    "source": "C:/Users/UID998877/private.json",
+                }
+            ],
+            "overrides": [
+                {
+                    "id": "op_a",
+                    "level": 2,
+                    "source": "D:/secret_account_888/patch.json",
+                }
+            ],
+        }
+        cop = {
+            "stage_name": "TEST-PRIV-SRC",
+            "difficulty": 1,
+            "opers": [
+                {
+                    "name": "甲",
+                    "requirements": {
+                        "module": "C:/Users/UID998877/mod_secret",
+                        "custom_secret": "token_xyz_998877",
+                    },
+                }
+            ],
+        }
+        # Verify raw sources are preserved in memory
+        parsed = parse_roster(roster)
+        self.assertEqual(parsed.by_id["op_a"].conflicts[0].old_source, "C:/Users/UID998877/private.json")
+        self.assertEqual(parsed.by_id["op_a"].conflicts[0].new_source, "D:/secret_account_888/patch.json")
+
+        # Verify zero raw path/UID/token leaks into report issues or formatted summary
+        from arknights_planner.reporter import format_text_summary, report_to_dict
+        import json as _json
+
+        rep = check_data(cop, roster)
+        dumped = _json.dumps(report_to_dict(rep), ensure_ascii=False) + "\n" + format_text_summary(rep)
+        for forbidden in (
+            "C:/Users/UID998877",
+            "UID998877",
+            "private.json",
+            "secret_account_888",
+            "patch.json",
+            "mod_secret",
+            "token_xyz_998877",
+        ):
+            self.assertNotIn(forbidden, dumped)
+        self.assertTrue(any(i.code == "override_conflict_preserved" for i in rep.issues))
+
 
 if __name__ == "__main__":
     unittest.main()

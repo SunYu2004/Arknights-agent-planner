@@ -96,6 +96,13 @@ class TestCliAndSafety(unittest.TestCase):
             self.assertEqual(rc2, 2)
             self.assertEqual(_sha256(ros), ros_hash)
 
+            # Case-insensitive path alias on Windows
+            if os.name == "nt":
+                case_alias = Path(str(cop).upper())
+                rc_case, _, _ = _run_cli_captured(["check", str(cop), str(ros), "--json-out", str(case_alias)])
+                self.assertEqual(rc_case, 2)
+                self.assertEqual(_sha256(cop), cop_hash)
+
             # Hard link alias (when supported by filesystem)
             hardlink = td / "hardlink_roster.json"
             try:
@@ -169,6 +176,27 @@ class TestCliAndSafety(unittest.TestCase):
             combined = stdout_text + "\n" + stderr_text
             for forbidden in (str(td), "secret_err_dir_", "uid_missing_copilot", "uid_bad_roster"):
                 self.assertNotIn(forbidden, combined)
+
+    def test_r011_file_nan_json_rejected_as_invalid_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cop = td / "nan_copilot.json"
+            ros = td / "roster.json"
+            cop.write_text(
+                '{"stage_name":"T","difficulty":1,"opers":[{"name":"甲"}],"actions":[NaN]}',
+                encoding="utf-8",
+            )
+            ros.write_text(
+                json.dumps({"operators": [{"id": "op_a", "name": "甲", "own": True}]}),
+                encoding="utf-8",
+            )
+            rc, stdout_text, _ = _run_cli_captured(
+                ["check", str(cop), str(ros), "--json-stdout"]
+            )
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout_text)
+            self.assertEqual(payload["status"], "invalid_input")
+            self.assertTrue(any(i["code"] == "invalid_json_number" for i in payload["issues"]))
 
     def test_req06_untrusted_doc_text_is_data_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

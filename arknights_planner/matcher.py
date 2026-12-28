@@ -13,6 +13,7 @@ from .models import (
     EdgeState,
     EvaluatedEdge,
     Issue,
+    OpVertexKey,
     OperatorRecord,
     ParsedCopilot,
     ParsedRoster,
@@ -34,7 +35,7 @@ def _evaluate_candidate_against_op(
     slot: SlotSpec,
     cand: CandidateReq,
     op: Optional[OperatorRecord],
-    op_key: str,
+    op_key: OpVertexKey,
     ambiguous_ids: tuple[str, ...] = (),
 ) -> EvaluatedEdge:
     """Evaluate one (slot, candidate, real/virtual operator) pair.
@@ -57,6 +58,9 @@ def _evaluate_candidate_against_op(
                 candidate_field_path=cand.field_path,
                 skill=cand.skill,
                 state=EdgeState.UNSUPPORTED,
+                req_elite=cand.req_elite,
+                req_level=cand.req_level,
+                req_skill_level=cand.req_skill_level,
                 unsupported_reasons=cand.unsupported_fields,
                 reason=f"{display_name} 涉及未支持规则：{reasons}",
             )
@@ -80,6 +84,9 @@ def _evaluate_candidate_against_op(
             candidate_field_path=cand.field_path,
             skill=cand.skill,
             state=EdgeState.UNKNOWN,
+            req_elite=cand.req_elite,
+            req_level=cand.req_level,
+            req_skill_level=cand.req_skill_level,
             missing_fields=tuple(missing),
             reason=f"{display_name} 尚未在个人表登记，暂无法确认",
         )
@@ -125,6 +132,9 @@ def _evaluate_candidate_against_op(
             candidate_field_path=cand.field_path,
             skill=cand.skill,
             state=EdgeState.UNSATISFIED,
+            req_elite=cand.req_elite,
+            req_level=cand.req_level,
+            req_skill_level=cand.req_skill_level,
             hard_failures=tuple(hard_failures),
             unsupported_reasons=cand.unsupported_fields,
             ambiguous_ids=ambiguous_ids,
@@ -141,12 +151,15 @@ def _evaluate_candidate_against_op(
             candidate_field_path=cand.field_path,
             skill=cand.skill,
             state=EdgeState.UNSUPPORTED,
+            req_elite=cand.req_elite,
+            req_level=cand.req_level,
+            req_skill_level=cand.req_skill_level,
             unsupported_reasons=cand.unsupported_fields,
             ambiguous_ids=ambiguous_ids,
             reason=f"{display_name} 涉及未支持规则：{reasons}",
         )
 
-    # Step 3: Collect missing fields (only for attributes actually required by the copilot)
+    # Step 3: Collect missing fields strictly per frozen Plan v2 §2.3 (R-008)
     missing_fields: list[str] = []
     if is_ambiguous:
         missing_fields.append(
@@ -160,15 +173,11 @@ def _evaluate_candidate_against_op(
             missing_fields.append(f"{display_name} 的精英阶段（要求至少精 {cand.req_elite}）")
     elif cand.req_level > 0:
         if op.elite is None:
-            if cand.req_elite == 0 and op.level is not None and op.level >= cand.req_level:
-                # Any elite in {0, 1, 2} with level >= req_level satisfies (elite=0, req_level)
-                pass
-            else:
-                missing_fields.append(
-                    f"{display_name} 的精英阶段（要求精 {cand.req_elite} {cand.req_level} 级；若高于精 {cand.req_elite} 可免补等级）"
-                )
-                if op.level is None:
-                    missing_fields.append(f"{display_name} 的等级（仅在精 {cand.req_elite} 时需要）")
+            missing_fields.append(
+                f"{display_name} 的精英阶段（要求精 {cand.req_elite} {cand.req_level} 级；若高于精 {cand.req_elite} 可免补等级）"
+            )
+            if op.level is None:
+                missing_fields.append(f"{display_name} 的等级（仅在精 {cand.req_elite} 时需要）")
         elif op.elite == cand.req_elite and op.level is None:
             missing_fields.append(
                 f"{display_name} 的等级（当前精 {op.elite}，要求至少 {cand.req_level} 级）"
@@ -190,6 +199,9 @@ def _evaluate_candidate_against_op(
             candidate_field_path=cand.field_path,
             skill=cand.skill,
             state=EdgeState.UNKNOWN,
+            req_elite=cand.req_elite,
+            req_level=cand.req_level,
+            req_skill_level=cand.req_skill_level,
             missing_fields=tuple(missing_fields),
             ambiguous_ids=ambiguous_ids,
             reason=f"暂无法确认，需补：{'；'.join(missing_fields)}",
@@ -201,10 +213,7 @@ def _evaluate_candidate_against_op(
         if op.elite is not None and op.elite > cand.req_elite:
             sat_parts.append(f"精 {op.elite} 高于要求精 {cand.req_elite}（免检低阶等级）")
         elif cand.req_level > 0:
-            if op.elite is None:
-                sat_parts.append(f"等级 {op.level} 满足精 0 {cand.req_level} 级要求")
-            else:
-                sat_parts.append(f"精 {op.elite} {op.level} 级满足精 {cand.req_elite} {cand.req_level} 级")
+            sat_parts.append(f"精 {op.elite} {op.level} 级满足精 {cand.req_elite} {cand.req_level} 级")
         else:
             sat_parts.append(f"精 {op.elite} 满足精 {cand.req_elite}")
     if cand.req_skill_level > 0 and cand.skill in (1, 2, 3):
@@ -220,17 +229,28 @@ def _evaluate_candidate_against_op(
         candidate_field_path=cand.field_path,
         skill=cand.skill,
         state=EdgeState.SATISFIED,
+        req_elite=cand.req_elite,
+        req_level=cand.req_level,
+        req_skill_level=cand.req_skill_level,
         reason="，".join(sat_parts),
     )
 
 
-def _edge_quality_key(edge: EvaluatedEdge) -> tuple[int, int, int, str]:
-    """Order-invariant tie-breaker for deduplicating/sorting edges."""
+def _edge_quality_key(edge: EvaluatedEdge) -> tuple[int, int, int, int, int, int, OpVertexKey, str]:
+    """Order-invariant tie-breaker including full thresholds and reason (R-010).
+
+    Prefers better state -> fewer missing fields -> easier thresholds
+    (lower elite, lower level, lower skill_level) -> lower skill -> typed vertex key -> reason.
+    """
     return (
         EDGE_RANK[edge.state],
         len(edge.missing_fields),
+        edge.req_elite,
+        edge.req_level,
+        edge.req_skill_level,
         edge.skill if edge.skill is not None else 0,
         edge.op_key,
+        edge.reason,
     )
 
 
@@ -240,7 +260,7 @@ def _build_slot_edges(
 ) -> tuple[
     dict[str, list[EvaluatedEdge]],
     list[Issue],
-    dict[str, str],
+    dict[OpVertexKey, str],
 ]:
     """Evaluate and canonically sort edges for every slot.
 
@@ -252,10 +272,10 @@ def _build_slot_edges(
     slot_edges: dict[str, list[EvaluatedEdge]] = {}
     extra_issues: list[Issue] = []
     seen_issue_keys: set[tuple[str, str, str]] = set()
-    op_labels: dict[str, str] = {}
+    op_labels: dict[OpVertexKey, str] = {}
 
     for slot in slots:
-        best_by_op: dict[str, EvaluatedEdge] = {}
+        best_by_op: dict[OpVertexKey, EvaluatedEdge] = {}
 
         for cand in slot.candidates:
             # Record every unsupported field so none can ever be silently dropped
@@ -279,7 +299,7 @@ def _build_slot_edges(
             if cand.op_id is not None:
                 op = roster.by_id.get(cand.op_id)
                 if op is not None:
-                    op_key = op.id
+                    op_key = OpVertexKey("real", op.id)
                     op_labels[op_key] = f"{op.name}（id={op.id}）"
                     if op.name != cand.name:
                         ikey = ("id_name_mismatch", f"copilot: {cand.field_path}", op.id)
@@ -297,18 +317,18 @@ def _build_slot_edges(
                             )
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, op, op_key))
                 else:
-                    op_key = f"unregistered_id::{cand.op_id}"
+                    op_key = OpVertexKey("unreg_id", cand.op_id)
                     op_labels[op_key] = f"{cand.name}（未登记 id={cand.op_id}）"
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, None, op_key))
             else:
                 matches = roster.by_name.get(cand.name, ())
                 if len(matches) == 1:
                     op = matches[0]
-                    op_key = op.id
+                    op_key = OpVertexKey("real", op.id)
                     op_labels[op_key] = op.name
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, op, op_key))
                 elif len(matches) == 0:
-                    op_key = f"unregistered::{cand.name}"
+                    op_key = OpVertexKey("unreg_name", cand.name)
                     op_labels[op_key] = f"{cand.name}（未登记）"
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, None, op_key))
                 else:
@@ -332,10 +352,11 @@ def _build_slot_edges(
                             )
                         )
                     for m in matches:
-                        op_labels[m.id] = f"{m.name}（id={m.id}）"
+                        m_key = OpVertexKey("real", m.id)
+                        op_labels[m_key] = f"{m.name}（id={m.id}）"
                         evaluated_batch.append(
                             _evaluate_candidate_against_op(
-                                slot, cand, m, m.id, ambiguous_ids=amb_ids
+                                slot, cand, m, m_key, ambiguous_ids=amb_ids
                             )
                         )
 
@@ -454,26 +475,25 @@ def _extract_hall_witnesses(
     slots: tuple[SlotSpec, ...],
     slot_edges: dict[str, list[EvaluatedEdge]],
     g3_matching: dict[str, EvaluatedEdge],
-) -> list[tuple[list[SlotSpec], list[str]]]:
+) -> list[tuple[list[SlotSpec], list[OpVertexKey]]]:
     """Extract verifiable Hall conflict witnesses A subset S with |A| > |N_G3(A)|.
 
     Does not promise global minimum cardinality; guarantees every returned (A, N(A))
     satisfies N_G3(A) == set(N_A) and len(A) > len(N_A).
     """
     allowed = {EdgeState.SATISFIED, EdgeState.UNKNOWN, EdgeState.UNSUPPORTED}
-    slot_by_id = {s.slot_id: s for s in slots}
 
     # Build op_key -> matched slot_id in G3
-    right_to_slot: dict[str, str] = {
+    right_to_slot: dict[OpVertexKey, str] = {
         edge.op_key: sid for sid, edge in g3_matching.items()
     }
-    neighbors: dict[str, list[str]] = {
+    neighbors: dict[str, list[OpVertexKey]] = {
         s.slot_id: [e.op_key for e in slot_edges[s.slot_id] if e.state in allowed]
         for s in slots
     }
 
     unmatched_slots = [s for s in slots if s.slot_id not in g3_matching]
-    witnesses: list[tuple[list[SlotSpec], list[str]]] = []
+    witnesses: list[tuple[list[SlotSpec], list[OpVertexKey]]] = []
     covered_unmatched: set[str] = set()
 
     for start in unmatched_slots:
@@ -486,7 +506,7 @@ def _extract_hall_witnesses(
             continue
 
         visited_slots: set[str] = {start.slot_id}
-        visited_ops: set[str] = set()
+        visited_ops: set[OpVertexKey] = set()
         q: deque[str] = deque([start.slot_id])
 
         while q:
@@ -551,7 +571,7 @@ def _decorate_assignment_reason(
     if slot.kind != "group":
         return base
 
-    op_to_other_slot: dict[str, SlotSpec] = {
+    op_to_other_slot: dict[OpVertexKey, SlotSpec] = {
         e.op_key: slot_by_id[sid]
         for sid, e in matching.items()
         if sid != slot.slot_id
@@ -800,7 +820,7 @@ def match_copilot(copilot: ParsedCopilot, roster: ParsedRoster) -> MatchOutcome:
             next_steps.append(f"解决「{ws.slot_label}」硬缺口：{detail}")
         else:
             slot_names = "、".join(s.slot_label for s in w_slots)
-            op_names = "、".join(op_labels.get(ok, ok) for ok in w_ops)
+            op_names = "、".join(op_labels.get(ok, ok.value) for ok in w_ops)
             msg = (
                 f"干员争用冲突（可验证 Hall 见证）：位置 [{slot_names}]（共 {len(w_slots)} 位）"
                 f"合计仅有 {len(w_ops)} 名可用候选 [{op_names}]，至少缺 {deficit} 位干员"
