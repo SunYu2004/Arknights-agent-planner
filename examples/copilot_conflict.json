@@ -1,0 +1,15 @@
+{
+  "stage_name": "TEST-CONFLICT-1",
+  "difficulty": "normal",
+  "opers": [
+    {
+      "name": "甲",
+      "skill": 1
+    },
+    {
+      "name": "甲",
+      "skill": 1
+    }
+  ],
+  "groups": []
+}

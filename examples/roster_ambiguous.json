@@ -1,0 +1,27 @@
+{
+  "schema_version": "0.1.0",
+  "operators": [
+    {
+      "id": "op_alpha_guard",
+      "name": "甲",
+      "own": true,
+      "elite": 2,
+      "level": 50,
+      "skills": {
+        "1": 7
+      },
+      "source": "manual"
+    },
+    {
+      "id": "op_alpha_medic",
+      "name": "甲",
+      "own": true,
+      "elite": 2,
+      "level": 50,
+      "skills": {
+        "1": 7
+      },
+      "source": "manual"
+    }
+  ]
+}

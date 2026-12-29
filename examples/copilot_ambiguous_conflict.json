@@ -1,0 +1,21 @@
+{
+  "stage_name": "TEST-AMB-3",
+  "difficulty": 1,
+  "doc": {
+    "title": "虚构同名歧义与共享容量冲突样例：三位均选甲，个人表仅有两位同名甲"
+  },
+  "opers": [
+    {
+      "name": "甲",
+      "skill": 1
+    },
+    {
+      "name": "甲",
+      "skill": 1
+    },
+    {
+      "name": "甲",
+      "skill": 1
+    }
+  ]
+}
