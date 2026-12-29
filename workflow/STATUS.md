@@ -5,14 +5,14 @@
 | 当前版本 | v0.1.0 · 首次数据契约，按大版本规划 |
 | 分支 | `version/v0.1.0` |
 | 基线提交 | `c8930fbd1134827138027f04573317ee82682e09` |
-| 阶段 | **阻塞 → 待负责人裁定（已达 2 / 2 修复轮次上限）** |
+| 阶段 | **复核中（第 3 次独立复核 `review-r4`，负责人特批定向修复后）** |
 | 冻结规划稿 | 第 2 稿 [01-plan-v2.md](../docs/versions/v0.1.0/01-plan-v2.md) · 提交 `e1a79a6`（`e1a79a67bb2595482d0ca39b41d8f04820690e23`） |
-| 负责人批准记录 | 2026-12-28 16:24 批准第 2 稿及 4 项推荐语义，授权实现、测试、报告、用户说明并委派独立 GPT 审查（范围内缺陷直接修复并复核，最多两轮） |
-| 当前候选 / 被测代码 | 候选 `e128d94`（被测代码 `1776898`，之后仅文档与证据提交，未经修改） |
-| 开发 | 36 项 `unittest` 与 6 组 CLI 示例全通过；REQ-02、REQ-03、REQ-05 及常规 REQ-01 均经独立复核通过；遗留 R-006（P1，两轮未彻底关闭）与 R-014（P2，1100 层嵌套 JSON 递归深度异常） |
+| 负责人批准记录 | 2026-12-28 16:24 批准第 2 稿及 4 项推荐语义；2026-12-29 09:13 特批方案 A 加开第 3 轮定向修复 R-006/R-014 并提交 git 与独立复核 |
+| 当前被测代码 | `b06c4bc9537e911e9d81179011509566752b7df3`（之后仅提交文档、证据与看板） |
+| 开发 | 40 项 `unittest` 与 6 组 CLI 示例全通过；已完成负责人特批第 3 轮修复 R-006（未知键统一哈希定位 + 业务标识路径/账号特征脱敏）与 R-014（显式栈迭代校验 + `RecursionError` 捕获） |
 | GPT 规划评议 | 已完成 1 次（Codex `gpt-6.3-astra`，目标 `f930236`，见 [plan-review.md](../docs/versions/v0.1.0/plan-review.md)） |
-| GPT 代码审查 | 初审 [review-r1.md](../docs/versions/v0.1.0/review-r1.md) → [fixes-r1.md](../docs/versions/v0.1.0/fixes-r1.md) → 复核 1 [review-r2.md](../docs/versions/v0.1.0/review-r2.md) → [fixes-r2.md](../docs/versions/v0.1.0/fixes-r2.md) → 复核 2 [review-r3.md](../docs/versions/v0.1.0/review-r3.md)（目标 `e128d94`，结论：**需负责人决策**；R-007～R-013 均已关闭） |
-| 修复轮次 | **2 / 2（已达上限，按规则停止自动修复）** |
-| 验收 | 未接受（待负责人裁定后续路径） |
+| GPT 代码审查 | 初审 [review-r1.md](../docs/versions/v0.1.0/review-r1.md) → [fixes-r1.md](../docs/versions/v0.1.0/fixes-r1.md) → 复核 1 [review-r2.md](../docs/versions/v0.1.0/review-r2.md) → [fixes-r2.md](../docs/versions/v0.1.0/fixes-r2.md) → 复核 2 [review-r3.md](../docs/versions/v0.1.0/review-r3.md) → 特批修复 [fixes-r3.md](../docs/versions/v0.1.0/fixes-r3.md) → **准备发起第 3 次复核（`review-r4`）** |
+| 修复轮次 | 常规上限 2 / 2 已满；已完成负责人特批第 3 轮定向修复（`fixes-r3`） |
+| 验收 | 未接受（等待 `review-r4` 独立复核返回） |
 
-**一句话概括**　已完成 v0.1.0 开发、两轮修复与三次独立 GPT 代码审查，36 项测试全通过且 R-007～R-013 全部关闭；但因 R-006（极端账号键与 `stage_name`/`id` 填路径反例）两轮未彻底关闭且新增 R-014（1100 层嵌套 JSON 触发 `RecursionError`），已达 2/2 修复轮次上限，按规则停止并**需要你裁定是授权加开第 3 轮定向修复并复核，还是明确界定 REQ-06 隐私边界并对两项边界反例延期**。
+**一句话概括**　已按负责人特批方案 A 完成 R-006 与 R-014 定向修复（40 项 `unittest` 与 6 组 CLI 示例全通过，证据已刷新），即将提交候选并推送 `version/v0.1.0`，发起全新独立 GPT 复核（`review-r4`）；审查期间暂停修改文件，无需负责人操作。
