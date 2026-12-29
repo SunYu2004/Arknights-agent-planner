@@ -115,6 +115,10 @@ class TestParserAndContract(unittest.TestCase):
         self.assertEqual(check_data(cop_none, _base_roster()).status, CheckStatus.MATCHED)
 
         # unknown requirement key: ANY non-null value (including False, 0, "", []) -> UNSUPPORTED
+        # Per R-006 Plan A, ALL unknown requirement keys emit deterministic key#<sha256[:8]> paths
+        import hashlib as _hashlib
+
+        trust_hash = _hashlib.sha256(b"trust").hexdigest()[:8]
         for unk_val in (False, 0, "", [], {}, True, "custom"):
             cop = {
                 "stage_name": "TEST-UNK",
@@ -124,7 +128,10 @@ class TestParserAndContract(unittest.TestCase):
             rep = check_data(cop, _base_roster())
             self.assertEqual(rep.status, CheckStatus.UNSUPPORTED, f"trust={unk_val!r}")
             self.assertTrue(
-                any(i.field_path == "copilot: $.opers[0].requirements.trust" for i in rep.issues)
+                any(
+                    i.field_path == f"copilot: $.opers[0].requirements[key#{trust_hash}]"
+                    for i in rep.issues
+                )
             )
 
     def test_req05_potential_and_support_flags_and_missing_skill_with_threshold(self) -> None:
@@ -415,6 +422,81 @@ class TestParserAndContract(unittest.TestCase):
         self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
         self.assertTrue(any(i.code == "invalid_unicode_surrogate" for i in rep.issues))
         self.assertTrue(any(i.field_path == "roster: $.operators[0].source" for i in rep.issues))
+
+    def test_r006_numeric_account_keys_and_path_in_stage_or_operator_id_sanitized(self) -> None:
+        import json as _json
+        from arknights_planner.reporter import format_text_summary, report_to_dict
+
+        secret_path = "C:/Users/UID123456/private.json"
+        base_ros = {"operators": [{"id": "a", "name": "A", "own": True}]}
+
+        # 1) Pure numeric account key in requirements
+        cop_num = {
+            "stage_name": "T",
+            "difficulty": 1,
+            "opers": [{"name": "A", "requirements": {"123456789": False}}],
+        }
+        rep_num = check_data(cop_num, base_ros)
+        self.assertEqual(rep_num.status, CheckStatus.UNSUPPORTED)
+        out_num = _json.dumps(report_to_dict(rep_num), ensure_ascii=False) + "\n" + format_text_summary(rep_num)
+        self.assertNotIn("123456789", out_num)
+        self.assertIn("key#", out_num)
+
+        # 2) Short key containing account ID in requirements
+        cop_acct = {
+            "stage_name": "T",
+            "difficulty": 1,
+            "opers": [{"name": "A", "requirements": {"player_123456789": False}}],
+        }
+        rep_acct = check_data(cop_acct, base_ros)
+        self.assertEqual(rep_acct.status, CheckStatus.UNSUPPORTED)
+        out_acct = _json.dumps(report_to_dict(rep_acct), ensure_ascii=False) + "\n" + format_text_summary(rep_acct)
+        self.assertNotIn("player_123456789", out_acct)
+        self.assertNotIn("123456789", out_acct)
+        self.assertIn("key#", out_acct)
+
+        # 3) Absolute path in roster operator id -> internal matching works, outward assigned_operator_id redacted
+        cop_basic = {"stage_name": "T", "difficulty": 1, "opers": [{"name": "A"}]}
+        ros_path_id = {
+            "operators": [{"id": secret_path, "name": "A", "own": True}],
+            "overrides": [{"id": secret_path, "elite": 2, "level": 1}],
+        }
+        parsed = parse_roster(ros_path_id)
+        self.assertIn(secret_path, parsed.by_id)  # internal identity preserved verbatim
+        self.assertEqual(parsed.by_id[secret_path].elite, 2)
+        rep_id = check_data(cop_basic, ros_path_id)
+        self.assertEqual(rep_id.status, CheckStatus.MATCHED)
+        self.assertTrue((rep_id.assignments[0].assigned_operator_id or "").startswith("id#"))
+        out_id = _json.dumps(report_to_dict(rep_id), ensure_ascii=False) + "\n" + format_text_summary(rep_id)
+        for tok in ("C:/Users", "UID123456", "private.json", secret_path):
+            self.assertNotIn(tok, out_id)
+
+        # 4) Absolute path in stage_name -> both JSON stage and Chinese summary redacted
+        cop_path_stage = {"stage_name": secret_path, "difficulty": 1, "opers": [{"name": "A"}]}
+        rep_stage = check_data(cop_path_stage, base_ros)
+        self.assertEqual(rep_stage.status, CheckStatus.MATCHED)
+        self.assertTrue((rep_stage.stage or "").startswith("stage#"))
+        out_stage = _json.dumps(report_to_dict(rep_stage), ensure_ascii=False) + "\n" + format_text_summary(rep_stage)
+        for tok in ("C:/Users", "UID123456", "private.json", secret_path):
+            self.assertNotIn(tok, out_stage)
+
+        # 5) Ordinary stage and operator id remain readable
+        rep_norm = check_data(
+            {"stage_name": "TEST-1-1", "difficulty": 1, "opers": [{"name": "甲"}]},
+            {"operators": [{"id": "op_alpha", "name": "甲", "own": True}]},
+        )
+        self.assertEqual(rep_norm.stage, "TEST-1-1")
+        self.assertEqual(rep_norm.assignments[0].assigned_operator_id, "op_alpha")
+
+    def test_r014_deeply_nested_in_memory_json_returns_invalid_input_without_recursion_error(self) -> None:
+        deep: list = [0]
+        for _ in range(1500):
+            deep = [deep]
+        cop = {"stage_name": "T", "difficulty": 1, "opers": [{"name": "A"}], "doc": deep}
+        ros = {"operators": [{"id": "a", "name": "A", "own": True}]}
+        rep = check_data(cop, ros)
+        self.assertEqual(rep.status, CheckStatus.INVALID_INPUT)
+        self.assertTrue(any(i.code == "invalid_json_depth" for i in rep.issues))
 
 
 if __name__ == "__main__":

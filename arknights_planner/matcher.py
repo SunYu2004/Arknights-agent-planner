@@ -20,6 +20,7 @@ from .models import (
     SlotAssignment,
     SlotSpec,
 )
+from .parser import safe_display_text
 
 
 @dataclass(frozen=True)
@@ -43,9 +44,11 @@ def _evaluate_candidate_against_op(
     Per R-003, known hard failures are collected first without gating on own is True,
     so unknown own never masks a known skill/elite/level deficit.
     """
-    display_name = op.name if op is not None else cand.name
-    op_id = op.id if op is not None else None
-    is_ambiguous = len(ambiguous_ids) >= 2
+    raw_name = op.name if op is not None else cand.name
+    display_name = safe_display_text(raw_name, "op")
+    op_id = safe_display_text(op.id, "id") if op is not None else None
+    safe_amb_ids = tuple(safe_display_text(aid, "id") for aid in ambiguous_ids)
+    is_ambiguous = len(safe_amb_ids) >= 2
 
     if op is None:
         if cand.unsupported_fields:
@@ -137,7 +140,7 @@ def _evaluate_candidate_against_op(
             req_skill_level=cand.req_skill_level,
             hard_failures=tuple(hard_failures),
             unsupported_reasons=cand.unsupported_fields,
-            ambiguous_ids=ambiguous_ids,
+            ambiguous_ids=safe_amb_ids,
             reason="；".join(hard_failures),
         )
 
@@ -155,15 +158,16 @@ def _evaluate_candidate_against_op(
             req_level=cand.req_level,
             req_skill_level=cand.req_skill_level,
             unsupported_reasons=cand.unsupported_fields,
-            ambiguous_ids=ambiguous_ids,
+            ambiguous_ids=safe_amb_ids,
             reason=f"{display_name} 涉及未支持规则：{reasons}",
         )
 
     # Step 3: Collect missing fields strictly per frozen Plan v2 §2.3 (R-008)
     missing_fields: list[str] = []
     if is_ambiguous:
+        safe_cand_name = safe_display_text(cand.name, "op")
         missing_fields.append(
-            f"同名干员「{cand.name}」无法消歧，需在作业中指定唯一 id（候选：{', '.join(ambiguous_ids)}）"
+            f"同名干员「{safe_cand_name}」无法消歧，需在作业中指定唯一 id（候选：{', '.join(safe_amb_ids)}）"
         )
     if op.own is None:
         missing_fields.append(f"{display_name} 是否拥有（own）")
@@ -203,7 +207,7 @@ def _evaluate_candidate_against_op(
             req_level=cand.req_level,
             req_skill_level=cand.req_skill_level,
             missing_fields=tuple(missing_fields),
-            ambiguous_ids=ambiguous_ids,
+            ambiguous_ids=safe_amb_ids,
             reason=f"暂无法确认，需补：{'；'.join(missing_fields)}",
         )
 
@@ -278,6 +282,7 @@ def _build_slot_edges(
         best_by_op: dict[OpVertexKey, EvaluatedEdge] = {}
 
         for cand in slot.candidates:
+            safe_cand_name = safe_display_text(cand.name, "op")
             # Record every unsupported field so none can ever be silently dropped
             for upath, ureason in cand.unsupported_fields:
                 ikey = ("unsupported_field", upath, ureason)
@@ -289,7 +294,7 @@ def _build_slot_edges(
                             severity="warning",
                             field_path=upath,
                             slot_id=slot.slot_id,
-                            operator=cand.name,
+                            operator=safe_cand_name,
                             message=ureason,
                             next_action="v0.1.0 不支持该练度/规则限制，请人工核对或更换受支持的普通作业",
                         )
@@ -298,9 +303,12 @@ def _build_slot_edges(
             evaluated_batch: list[EvaluatedEdge] = []
             if cand.op_id is not None:
                 op = roster.by_id.get(cand.op_id)
+                safe_cand_id = safe_display_text(cand.op_id, "id")
                 if op is not None:
                     op_key = OpVertexKey("real", op.id)
-                    op_labels[op_key] = f"{op.name}（id={op.id}）"
+                    safe_op_name = safe_display_text(op.name, "op")
+                    safe_op_id = safe_display_text(op.id, "id")
+                    op_labels[op_key] = f"{safe_op_name}（id={safe_op_id}）"
                     if op.name != cand.name:
                         ikey = ("id_name_mismatch", f"copilot: {cand.field_path}", op.id)
                         if ikey not in seen_issue_keys:
@@ -311,29 +319,30 @@ def _build_slot_edges(
                                     severity="warning",
                                     field_path=f"copilot: {cand.field_path}",
                                     slot_id=slot.slot_id,
-                                    operator=op.name,
-                                    message=f"作业中 id='{cand.op_id}' 的名称为「{cand.name}」，个人表中对应名称为「{op.name}」，已按唯一 id 匹配",
+                                    operator=safe_op_name,
+                                    message=f"作业中 id='{safe_cand_id}' 的名称为「{safe_cand_name}」，个人表中对应名称为「{safe_op_name}」，已按唯一 id 匹配",
                                 )
                             )
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, op, op_key))
                 else:
                     op_key = OpVertexKey("unreg_id", cand.op_id)
-                    op_labels[op_key] = f"{cand.name}（未登记 id={cand.op_id}）"
+                    op_labels[op_key] = f"{safe_cand_name}（未登记 id={safe_cand_id}）"
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, None, op_key))
             else:
                 matches = roster.by_name.get(cand.name, ())
                 if len(matches) == 1:
                     op = matches[0]
                     op_key = OpVertexKey("real", op.id)
-                    op_labels[op_key] = op.name
+                    op_labels[op_key] = safe_display_text(op.name, "op")
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, op, op_key))
                 elif len(matches) == 0:
                     op_key = OpVertexKey("unreg_name", cand.name)
-                    op_labels[op_key] = f"{cand.name}（未登记）"
+                    op_labels[op_key] = f"{safe_cand_name}（未登记）"
                     evaluated_batch.append(_evaluate_candidate_against_op(slot, cand, None, op_key))
                 else:
                     # R-002: connect to ALL real matching candidate IDs, sharing right-side capacity!
                     amb_ids = tuple(m.id for m in matches)
+                    safe_amb_ids = tuple(safe_display_text(mid, "id") for mid in amb_ids)
                     ikey = ("name_ambiguity", f"copilot: {cand.field_path}", ",".join(amb_ids))
                     if ikey not in seen_issue_keys:
                         seen_issue_keys.add(ikey)
@@ -343,17 +352,17 @@ def _build_slot_edges(
                                 severity="warning",
                                 field_path=f"copilot: {cand.field_path}",
                                 slot_id=slot.slot_id,
-                                operator=cand.name,
+                                operator=safe_cand_name,
                                 message=(
-                                    f"干员名称「{cand.name}」在个人表中命中 {len(amb_ids)} 个不同身份"
-                                    f"（{', '.join(amb_ids)}），无法仅凭名称消歧"
+                                    f"干员名称「{safe_cand_name}」在个人表中命中 {len(safe_amb_ids)} 个不同身份"
+                                    f"（{', '.join(safe_amb_ids)}），无法仅凭名称消歧"
                                 ),
                                 next_action=f"请在 copilot: {cand.field_path} 补充唯一 id 以消歧",
                             )
                         )
                     for m in matches:
                         m_key = OpVertexKey("real", m.id)
-                        op_labels[m_key] = f"{m.name}（id={m.id}）"
+                        op_labels[m_key] = f"{safe_display_text(m.name, 'op')}（id={safe_display_text(m.id, 'id')}）"
                         evaluated_batch.append(
                             _evaluate_candidate_against_op(
                                 slot, cand, m, m_key, ambiguous_ids=amb_ids
@@ -812,7 +821,11 @@ def match_copilot(copilot: ParsedCopilot, roster: ParsedRoster) -> MatchOutcome:
                     severity="error",
                     field_path=f"copilot: {ws.field_path}",
                     slot_id=ws.slot_id,
-                    operator=ws.candidates[0].name if len(ws.candidates) == 1 else None,
+                    operator=(
+                        safe_display_text(ws.candidates[0].name, "op")
+                        if len(ws.candidates) == 1
+                        else None
+                    ),
                     message=f"{ws.slot_label} 不满足：{detail}",
                     next_action=f"提升或补齐「{ws.slot_label}」所需干员/练度，或更换不依赖该练度的作业",
                 )
@@ -820,7 +833,9 @@ def match_copilot(copilot: ParsedCopilot, roster: ParsedRoster) -> MatchOutcome:
             next_steps.append(f"解决「{ws.slot_label}」硬缺口：{detail}")
         else:
             slot_names = "、".join(s.slot_label for s in w_slots)
-            op_names = "、".join(op_labels.get(ok, ok.value) for ok in w_ops)
+            op_names = "、".join(
+                op_labels.get(ok, safe_display_text(ok.value, "id")) for ok in w_ops
+            )
             msg = (
                 f"干员争用冲突（可验证 Hall 见证）：位置 [{slot_names}]（共 {len(w_slots)} 位）"
                 f"合计仅有 {len(w_ops)} 名可用候选 [{op_names}]，至少缺 {deficit} 位干员"

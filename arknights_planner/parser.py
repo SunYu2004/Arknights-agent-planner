@@ -24,10 +24,53 @@ KNOWN_REQUIREMENT_KEYS = {"elite", "level", "skill_level", "module", "potential"
 SUPPORT_FLAG_KEYS = ("support", "is_support", "use_support")
 TOP_SUPPORT_OBJECT_KEYS = ("support_unit",)
 ALLOWED_OVERRIDE_FIELDS = {"name", "own", "elite", "level", "skills", "source", "id"}
-_SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-_SENSITIVE_KEY_RE = re.compile(
-    r"(?i)(uid|user|acct|account|token|secret|pass|pwd|home|path|key|auth|cookie|email)"
+MAX_JSON_DEPTH = 128
+
+# Explicit schema allowlist for JSON path rendering: ONLY known schema keys appear verbatim;
+# all unknown/dynamic keys are unconditionally hashed as key#<sha256[:8]> (R-006).
+KNOWN_PUBLIC_KEYS = frozenset(
+    {
+        "stage_name",
+        "difficulty",
+        "opers",
+        "groups",
+        "doc",
+        "actions",
+        "name",
+        "id",
+        "skill",
+        "skill_usage",
+        "requirements",
+        "elite",
+        "level",
+        "skill_level",
+        "module",
+        "potential",
+        "support",
+        "is_support",
+        "use_support",
+        "support_unit",
+        "operators",
+        "overrides",
+        "own",
+        "skills",
+        "source",
+        "schema_version",
+        "1",
+        "2",
+        "3",
+        "title",
+        "details",
+    }
 )
+
+_PATH_LIKE_RE = re.compile(r"([\\/]|^[A-Za-z]:|://)")
+_SENSITIVE_DISPLAY_RE = re.compile(
+    r"(?i)(uid|user|users|home|acct|account|player|token|secret|pass|pwd|auth|cookie|email)"
+)
+_LONG_DIGITS_RE = re.compile(r"\d{6,}")
+_FILE_EXT_RE = re.compile(r"(?i)\.(json|txt|csv|log|yaml|yml|ini|cfg|env|pem|key)$")
+_EMAIL_RE = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -62,70 +105,114 @@ def _has_lone_surrogate(text: str) -> bool:
     return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
 
 
-def _is_safe_public_key(key: str) -> bool:
-    if not _SAFE_KEY_RE.match(key):
-        return False
-    if _SENSITIVE_KEY_RE.search(key):
-        return False
-    return True
+def _is_known_public_key(key: str) -> bool:
+    return key in KNOWN_PUBLIC_KEYS
 
 
-def _safe_key_label(key: str) -> str:
-    """Keep normal field identifiers readable while redacting path/account/sensitive dynamic keys (R-006)."""
-    if _is_safe_public_key(key):
-        return key
+def _unknown_key_label(key: str) -> str:
+    """Unconditionally hash unknown/dynamic keys without regex guessing (R-006)."""
     return f"key#{_safe_hash8(key)}"
 
 
+def _unknown_key_path(parent_path: str, key: str) -> str:
+    return f"{parent_path}[{_unknown_key_label(key)}]"
+
+
 def _child_key_path(parent_path: str, key: str) -> str:
-    if _is_safe_public_key(key):
+    if _is_known_public_key(key):
         return f"{parent_path}.{key}"
-    return f"{parent_path}[key#{_safe_hash8(key)}]"
+    return _unknown_key_path(parent_path, key)
+
+
+def _is_sensitive_display_text(text: str) -> bool:
+    """Detect path/account/file/control patterns in outward business identifiers (R-006)."""
+    if _has_lone_surrogate(text):
+        return True
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return True
+    if _PATH_LIKE_RE.search(text):
+        return True
+    if _SENSITIVE_DISPLAY_RE.search(text):
+        return True
+    if _LONG_DIGITS_RE.search(text):
+        return True
+    if _FILE_EXT_RE.search(text):
+        return True
+    if _EMAIL_RE.search(text):
+        return True
+    return False
+
+
+def safe_display_text(text: str, prefix: str) -> str:
+    """Keep ordinary business identifiers readable while redacting paths/accounts/files (R-006)."""
+    if _is_sensitive_display_text(text):
+        return f"{prefix}#{_safe_hash8(text)}"
+    return text
 
 
 def _find_invalid_json_primitives(value: Any, path: str, role: str, out: list[Issue]) -> None:
-    """Detect NaN/Infinity (R-011) and lone UTF-16 surrogates (R-013) anywhere in JSON data."""
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            out.append(
-                Issue(
-                    code="invalid_json_number",
-                    severity="error",
-                    field_path=f"{role}: {path}",
-                    message="包含非标准 JSON 数值（NaN 或 Infinity）",
-                    next_action=f"请移除 {role}: {path} 中的 NaN/Infinity 并使用标准 JSON 数值",
+    """Iteratively detect NaN/Infinity (R-011), lone surrogates (R-013), and excessive depth (R-014)."""
+    stack: list[tuple[Any, str, int]] = [(value, path, 0)]
+    depth_reported = False
+
+    while stack:
+        cur_val, cur_path, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            if not depth_reported:
+                depth_reported = True
+                out.append(
+                    Issue(
+                        code="invalid_json_depth",
+                        severity="error",
+                        field_path=f"{role}: {cur_path}",
+                        message=f"JSON 嵌套层级超过安全上限（>{MAX_JSON_DEPTH} 层）",
+                        next_action=f"请简化 {role}: {cur_path} 中过深的嵌套结构后重试",
+                    )
                 )
-            )
-    elif isinstance(value, str):
-        if _has_lone_surrogate(value):
-            out.append(
-                Issue(
-                    code="invalid_unicode_surrogate",
-                    severity="error",
-                    field_path=f"{role}: {path}",
-                    message="包含无法正常 UTF-8 编码的孤立 UTF-16 代理字符",
-                    next_action=f"请修正 {role}: {path} 中的非法 Unicode 转义字符",
+            continue
+
+        if isinstance(cur_val, float):
+            if not math.isfinite(cur_val):
+                out.append(
+                    Issue(
+                        code="invalid_json_number",
+                        severity="error",
+                        field_path=f"{role}: {cur_path}",
+                        message="包含非标准 JSON 数值（NaN 或 Infinity）",
+                        next_action=f"请移除 {role}: {cur_path} 中的 NaN/Infinity 并使用标准 JSON 数值",
+                    )
                 )
-            )
-    elif isinstance(value, dict):
-        for k, v in value.items():
-            if not isinstance(k, str):
-                continue
-            child_path = _child_key_path(path, k)
-            if _has_lone_surrogate(k):
+        elif isinstance(cur_val, str):
+            if _has_lone_surrogate(cur_val):
                 out.append(
                     Issue(
                         code="invalid_unicode_surrogate",
                         severity="error",
-                        field_path=f"{role}: {child_path}",
-                        message="对象键名包含无法正常 UTF-8 编码的孤立 UTF-16 代理字符",
-                        next_action=f"请修正 {role}: {child_path} 的非法 Unicode 键名",
+                        field_path=f"{role}: {cur_path}",
+                        message="包含无法正常 UTF-8 编码的孤立 UTF-16 代理字符",
+                        next_action=f"请修正 {role}: {cur_path} 中的非法 Unicode 转义字符",
                     )
                 )
-            _find_invalid_json_primitives(v, child_path, role, out)
-    elif isinstance(value, list):
-        for idx, item in enumerate(value):
-            _find_invalid_json_primitives(item, f"{path}[{idx}]", role, out)
+        elif isinstance(cur_val, dict):
+            items = list(cur_val.items())
+            for k, v in reversed(items):
+                if not isinstance(k, str):
+                    continue
+                child_path = _child_key_path(cur_path, k)
+                if _has_lone_surrogate(k):
+                    out.append(
+                        Issue(
+                            code="invalid_unicode_surrogate",
+                            severity="error",
+                            field_path=f"{role}: {child_path}",
+                            message="对象键名包含无法正常 UTF-8 编码的孤立 UTF-16 代理字符",
+                            next_action=f"请修正 {role}: {child_path} 的非法 Unicode 键名",
+                        )
+                    )
+                stack.append((v, child_path, depth + 1))
+        elif isinstance(cur_val, list):
+            for idx in range(len(cur_val) - 1, -1, -1):
+                stack.append((cur_val[idx], f"{cur_path}[{idx}]", depth + 1))
 
 
 def read_json_readonly(path: Path, role: str) -> tuple[Optional[Any], dict[str, Any], Optional[Issue]]:
@@ -187,6 +274,18 @@ def read_json_readonly(path: Path, role: str) -> tuple[Optional[Any], dict[str, 
                 field_path=f"{role}: $",
                 message=f"{role} 包含非标准 JSON 数值常量（如 NaN/Infinity）",
                 next_action=f"请修正 {role} 文件中的非标准数值后重试",
+            ),
+        )
+    except RecursionError:
+        return (
+            None,
+            digest,
+            Issue(
+                code="invalid_json_depth",
+                severity="error",
+                field_path=f"{role}: $",
+                message=f"{role} JSON 嵌套层级过深，无法安全解析",
+                next_action=f"请简化 {role} 文件中过深的嵌套结构后重试",
             ),
         )
 
@@ -379,8 +478,8 @@ def _parse_candidate(
                 if k in KNOWN_REQUIREMENT_KEYS:
                     continue
                 if req_raw[k] is not None:
-                    safe_path = _child_key_path(f"{field_path}.requirements", k)
-                    safe_label = _safe_key_label(k)
+                    safe_path = _unknown_key_path(f"{field_path}.requirements", k)
+                    safe_label = _unknown_key_label(k)
                     unsupported.append(
                         (
                             f"copilot: {safe_path}",
@@ -447,7 +546,7 @@ def parse_copilot(data: Any) -> ParsedCopilot:
             )
         )
     elif not _has_lone_surrogate(data["stage_name"]):
-        stage = data["stage_name"].strip()
+        stage = safe_display_text(data["stage_name"].strip(), "stage")
 
     # difficulty: strictly mutually exclusive (R-001)
     if "difficulty" not in data or data["difficulty"] is None:
@@ -588,10 +687,11 @@ def parse_copilot(data: Any) -> ParsedCopilot:
         fpath = f"$.opers[{idx}]"
         cand = _parse_candidate(item, fpath, invalid_issues, extra_unchecked)
         if cand is not None:
+            safe_cname = safe_display_text(cand.name, "op")
             slots.append(
                 SlotSpec(
                     slot_id=f"oper_{idx}",
-                    slot_label=f"固定位 #{idx + 1}（{cand.name}）",
+                    slot_label=f"固定位 #{idx + 1}（{safe_cname}）",
                     kind="oper",
                     field_path=fpath,
                     candidates=(cand,),
@@ -624,7 +724,8 @@ def parse_copilot(data: Any) -> ParsedCopilot:
                     )
                 )
             elif gname_raw.strip():
-                gname = f"任选组 #{gidx + 1}（{gname_raw.strip()}）"
+                safe_gname = safe_display_text(gname_raw.strip(), "group")
+                gname = f"任选组 #{gidx + 1}（{safe_gname}）"
 
         gopers = gitem.get("opers")
         if not isinstance(gopers, list) or len(gopers) == 0:
@@ -686,8 +787,8 @@ def _validate_skills_dict(
     parsed: dict[str, Optional[int]] = {}
     for k, v in raw_skills.items():
         if k not in VALID_SKILL_KEYS:
-            safe_path = _child_key_path(f"{field_prefix}.skills", str(k))
-            safe_label = _safe_key_label(str(k))
+            safe_path = _unknown_key_path(f"{field_prefix}.skills", str(k))
+            safe_label = _unknown_key_label(str(k))
             invalid_issues.append(
                 Issue(
                     code="invalid_roster_skill_key",
@@ -774,7 +875,7 @@ def parse_roster(data: Any) -> ParsedRoster:
         op_id = op_id_raw.strip()
 
         if op_id in by_id:
-            safe_id = _safe_key_label(op_id)
+            safe_id = safe_display_text(op_id, "id")
             invalid_issues.append(
                 Issue(
                     code="duplicate_roster_id",
@@ -925,7 +1026,7 @@ def parse_roster(data: Any) -> ParsedRoster:
                 ov_id = ov_id_raw.strip()
 
                 if ov_id not in by_id:
-                    safe_id = _safe_key_label(ov_id)
+                    safe_id = safe_display_text(ov_id, "id")
                     invalid_issues.append(
                         Issue(
                             code="override_target_not_found",
@@ -939,8 +1040,8 @@ def parse_roster(data: Any) -> ParsedRoster:
 
                 for k in sorted(ov.keys()):
                     if k not in ALLOWED_OVERRIDE_FIELDS:
-                        safe_path = _child_key_path(prefix, str(k))
-                        safe_label = _safe_key_label(str(k))
+                        safe_path = _unknown_key_path(prefix, str(k))
+                        safe_label = _unknown_key_label(str(k))
                         invalid_issues.append(
                             Issue(
                                 code="invalid_override_field",
@@ -1062,6 +1163,8 @@ def parse_roster(data: Any) -> ParsedRoster:
     for op_id in sorted(by_id.keys()):
         rec = by_id[op_id]
         name_buckets.setdefault(rec.name, []).append(rec)
+        safe_rec_id = safe_display_text(rec.id, "id")
+        safe_rec_name = safe_display_text(rec.name, "op")
         if rec.own is False and (
             rec.elite is not None
             or rec.level is not None
@@ -1071,9 +1174,9 @@ def parse_roster(data: Any) -> ParsedRoster:
                 Issue(
                     code="own_false_with_stats",
                     severity="warning",
-                    field_path=f"roster: id={rec.id}",
-                    operator=rec.name,
-                    message=f"干员 {rec.name}（id={rec.id}）标为未拥有（own=false），但同时填写了练度或技能等级；判定仍按未拥有处理",
+                    field_path=f"roster: id={safe_rec_id}",
+                    operator=safe_rec_name,
+                    message=f"干员 {safe_rec_name}（id={safe_rec_id}）标为未拥有（own=false），但同时填写了练度或技能等级；判定仍按未拥有处理",
                 )
             )
         for conflict in rec.conflicts:
@@ -1084,12 +1187,12 @@ def parse_roster(data: Any) -> ParsedRoster:
                 new_tag = _safe_source_tag(conflict.new_source)
                 if conflict.field == "name":
                     msg = (
-                        f"手填覆盖冲突已保留来源：{rec.name}（id={rec.id}）的 name "
+                        f"手填覆盖冲突已保留来源：{safe_rec_name}（id={safe_rec_id}）的 name "
                         f"已由历史名称（{old_tag}，原值已脱敏省略）覆盖为当前名称（{new_tag}）"
                     )
                 else:
                     msg = (
-                        f"手填覆盖冲突已保留来源：{rec.name}（id={rec.id}）的 {conflict.field} "
+                        f"手填覆盖冲突已保留来源：{safe_rec_name}（id={safe_rec_id}）的 {conflict.field} "
                         f"由 {conflict.old_value!r}（{old_tag}）覆盖为 "
                         f"{conflict.new_value!r}（{new_tag}）"
                     )
@@ -1097,8 +1200,8 @@ def parse_roster(data: Any) -> ParsedRoster:
                     Issue(
                         code="override_conflict_preserved",
                         severity="info",
-                        field_path=f"roster: id={rec.id}.{conflict.field}",
-                        operator=rec.name,
+                        field_path=f"roster: id={safe_rec_id}.{conflict.field}",
+                        operator=safe_rec_name,
                         message=msg,
                     )
                 )

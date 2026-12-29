@@ -268,6 +268,87 @@ class TestCliAndSafety(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertFalse(marker.exists())
 
+    def test_r006_cli_dual_channel_numeric_key_and_path_id_stage_sanitized(self) -> None:
+        secret = "C:/Users/UID123456/private.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cop_num = td / "cop_num.json"
+            cop_stage = td / "cop_stage.json"
+            ros_path_id = td / "ros_path_id.json"
+            cop_num.write_text(
+                json.dumps(
+                    {
+                        "stage_name": "T",
+                        "difficulty": 1,
+                        "opers": [{"name": "A", "requirements": {"123456789": False}}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cop_stage.write_text(
+                json.dumps({"stage_name": secret, "difficulty": 1, "opers": [{"name": "A"}]}),
+                encoding="utf-8",
+            )
+            ros_path_id.write_text(
+                json.dumps({"operators": [{"id": secret, "name": "A", "own": True}]}),
+                encoding="utf-8",
+            )
+
+            # Dual channel (JSON stdout + Chinese text stdout) for numeric requirement key
+            rc_j1, out_j1, _ = _run_cli_captured(["check", str(cop_num), str(ros_path_id), "--json-stdout"])
+            rc_t1, out_t1, _ = _run_cli_captured(["check", str(cop_num), str(ros_path_id)])
+            self.assertEqual((rc_j1, rc_t1), (0, 0))
+            self.assertEqual(json.loads(out_j1)["status"], "unsupported")
+            for forbidden in ("123456789", "C:/Users", "UID123456", "private.json"):
+                self.assertNotIn(forbidden, out_j1)
+                self.assertNotIn(forbidden, out_t1)
+
+            # Dual channel for path in stage_name + path in operator id
+            rc_j2, out_j2, _ = _run_cli_captured(["check", str(cop_stage), str(ros_path_id), "--json-stdout"])
+            rc_t2, out_t2, _ = _run_cli_captured(["check", str(cop_stage), str(ros_path_id)])
+            self.assertEqual((rc_j2, rc_t2), (0, 0))
+            payload2 = json.loads(out_j2)
+            self.assertEqual(payload2["status"], "matched")
+            self.assertTrue(payload2["stage"].startswith("stage#"))
+            self.assertTrue(payload2["assignments"][0]["assigned_operator_id"].startswith("id#"))
+            for forbidden in ("C:/Users", "UID123456", "private.json", secret):
+                self.assertNotIn(forbidden, out_j2)
+                self.assertNotIn(forbidden, out_t2)
+
+    def test_r014_cli_deeply_nested_json_returns_clean_invalid_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cop_1100 = td / "deep_1100.json"
+            cop_200 = td / "deep_200.json"
+            ros = td / "ros.json"
+            # 1100 nested arrays -> triggers json.loads RecursionError path
+            cop_1100.write_bytes(
+                b'{"stage_name":"T","difficulty":1,"opers":[{"name":"A"}],"doc":'
+                + b"[" * 1100
+                + b"0"
+                + b"]" * 1100
+                + b"}"
+            )
+            # 200 nested arrays -> passes json.loads, caught by iterative depth limit (>128)
+            cop_200.write_bytes(
+                b'{"stage_name":"T","difficulty":1,"opers":[{"name":"A"}],"doc":'
+                + b"[" * 200
+                + b"0"
+                + b"]" * 200
+                + b"}"
+            )
+            ros.write_text('{"operators":[{"id":"a","name":"A","own":true}]}', encoding="utf-8")
+
+            for cop_path in (cop_1100, cop_200):
+                rc_j, out_j, err_j = _run_cli_captured(["check", str(cop_path), str(ros), "--json-stdout"])
+                rc_t, out_t, err_t = _run_cli_captured(["check", str(cop_path), str(ros)])
+                self.assertEqual((rc_j, rc_t), (0, 0), f"{err_j} {err_t}")
+                payload = json.loads(out_j)
+                self.assertEqual(payload["status"], "invalid_input")
+                self.assertTrue(any(i["code"] == "invalid_json_depth" for i in payload["issues"]))
+                self.assertIn("invalid_input", out_t)
+                self.assertNotIn(str(td), out_j + out_t + err_j + err_t)
+
 
 if __name__ == "__main__":
     unittest.main()
